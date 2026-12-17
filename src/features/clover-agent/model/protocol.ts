@@ -24,9 +24,16 @@ export type CommentPayload = {
 export type ReplyQuote = { id: string; messageId: string; text: string; comment: string };
 export type Content = { text: string; comments: CommentPayload[]; images: string[]; quotes?: ReplyQuote[] };
 
+export type MessageContext = {
+  assistant?: { name: string; prompt: string };
+  knowledge?: { source: string; title: string; snippet: string }[];
+};
+export type DraftTurn = { role: "user" | "assistant"; text: string };
+
 export type ClientMessage =
   | { v: 1; type: "hello"; projectId: string; lastSeq: number }
-  | { v: 1; type: "user_message"; clientId: string; text: string; comments: CommentPayload[]; images?: string[]; quotes?: ReplyQuote[]; designRevision: number; snapshot?: unknown; model?: string }
+  | { v: 1; type: "seed_draft"; turns: DraftTurn[] }
+  | ({ v: 1; type: "user_message"; clientId: string; text: string; comments: CommentPayload[]; images?: string[]; quotes?: ReplyQuote[]; designRevision: number; snapshot?: unknown; model?: string } & MessageContext)
   | { v: 1; type: "history"; before: number }
   | { v: 1; type: "claim_action"; actionId: string; claimId: string }
   | { v: 1; type: "confirm_action"; actionId: string; claimId?: string; approved: boolean; message: string }

@@ -39,7 +39,7 @@ describe.runIf(process.env.CLOVER_TEST_POSTGRES === "1")("个人知识库 RPC", 
         $$ select current_setting('request.jwt.claim.sub', true)::uuid $$;
       create function auth.jwt() returns jsonb language sql stable as
         $$ select coalesce(current_setting('request.jwt.claims',true)::jsonb,'{}') $$;
-      \\i supabase/migrations/migration_20261218_010000000
+      \\i supabase/migrations/migration_20261217_164208_7cc6f2bb-ff39-40fb-9614-f504f72aaf56
     `);
   }, 30_000);
   afterAll(() => {

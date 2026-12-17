@@ -103,7 +103,12 @@ function guard(raw: unknown): Body | string {
   if (typeof b.generationId !== 'string' || !UUID.test(b.generationId)) return '生成编号无效';
   if (!Number.isInteger(b.index) || b.index < 0 || b.index > 3) return '候选序号无效';
   if (!str(b.description, 2000)) return '请填写需求描述（2000 字以内）';
-  if (!Array.isArray(b.images) || b.images.length > 4 || !b.images.every((u) => typeof u === 'string' && /^https:\/\//.test(u) && u.length <= 1000)) return '参考图最多 4 张';
+  // 首页的图纸和 PDF 页面只随本次推理传递，不需要发布到公共图片桶。
+  const inline = b.mode === 'plan' && b.model === 'alibaba/qwen-3.8-max' && !b.assistantId;
+  if (!Array.isArray(b.images) || b.images.length > 4 || !b.images.every(u => typeof u === 'string' && (
+    (u.length <= 1000 && /^https:\/\//.test(u)) ||
+    (inline && b.images.length <= 3 && u.length <= 560000 && /^data:image\/jpeg;base64,\/9j\/[a-zA-Z0-9+/]+=*$/.test(u))
+  ))) return '参考图格式或大小不符合要求';
   if (b.files !== undefined && (!Array.isArray(b.files) || b.files.length > 6 || !b.files.every(validMaterial))) return '素材附件无效（最多 6 个）';
   if (!Array.isArray(b.catalog) || !b.catalog.length || b.catalog.length > 800) return '家具目录无效';
   for (const e of b.catalog)
@@ -1025,7 +1030,7 @@ async function requestModel(token: string, session: string, model: string, syste
   const data = await response.json().catch(() => ({}));
   if (!response.ok || data?.type === 'error' || data?.error) {
     // 上游原文（英文、带 request id）只记日志，给用户的是可操作的中文说明。
-    console.error('upstream error', model, response.status, JSON.stringify(data?.error ?? data).slice(0, 1000));
+    console.error('upstream error', model, response.status);
     const status = response.ok ? 502 : response.status;
     throw new UpstreamError(friendly(status), status);
   }
@@ -1084,7 +1089,8 @@ Deno.serve(async (req) => {
     if (!existing) {
       const { error } = await admin.from('interior_ai_generations').upsert({
         id: body.generationId, owner_id: user.id, kind: body.mode, project_id: body.projectId ?? null,
-        room_id: body.room?.roomId ?? null, prompt: body.description.trim().slice(0, 2000), images: body.images,
+        room_id: body.room?.roomId ?? null, prompt: body.description.trim().slice(0, 2000),
+        images: body.images.filter(url => !url.startsWith('data:')),
         required: body.required ?? [], model, status: 'running',
       }, { onConflict: 'id', ignoreDuplicates: true });
       if (error) throw error;

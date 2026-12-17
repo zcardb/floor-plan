@@ -5,6 +5,8 @@ import { validContent, type ServerMessage, type Content } from "../../src/featur
 import type { DesignEdit } from "../../src/features/clover-agent/model/design-edits";
 import { findChatModel, IMAGE_MODEL } from "../../src/features/clover-agent/model/models";
 import { renderImage } from "./image";
+import { messageContext, isDraft } from "./context";
+import type { MessageContext } from "../../src/features/clover-agent/model/protocol";
 
 type Bindings = ModelEnv;
 type EventData<T> = T extends ServerMessage ? Omit<T, "seq" | "v"> : never;
@@ -231,6 +233,23 @@ export class CloverSession extends DurableObject<Bindings> {
       }
       return;
     }
+    if (msg.type === "seed_draft") {
+      if (!isDraft(msg.turns) || this.sql.exec("SELECT 1 FROM turns LIMIT 1").toArray().length) return;
+      // Home has already generated the plan. Import the transcript once, without running another model.
+      for (let i = 0; i < msg.turns.length; i += 2) {
+        const turnId = crypto.randomUUID();
+        const input = { text: msg.turns[i].text, images: [], comments: [] };
+        const delta = msg.turns[i + 1].text;
+        this.sql.exec("INSERT INTO turns (id,started,prompt,reply) VALUES (?,?,?,?)",
+          turnId, Date.now() - msg.turns.length + i, userText(input), delta);
+        this.publish(turnId, { type: "user_message", turnId, ...input });
+        this.publish(turnId, { type: "turn_started", turnId });
+        this.publish(turnId, { type: "assistant_delta", turnId, delta });
+        this.publish(turnId, { type: "turn_finished", turnId });
+      }
+      await this.ctx.storage.setAlarm(Date.now() + 30 * 86400_000);
+      return;
+    }
     if (msg.type !== "user_message" || !uuid(msg.clientId)) return ws.close(1008, "invalid message");
     const { clientId: turnId, snapshot, designRevision, text, comments, images } = msg;
     if (this.sql.exec("SELECT 1 FROM turns WHERE id=?", turnId).toArray().length) return;
@@ -243,18 +262,19 @@ export class CloverSession extends DurableObject<Bindings> {
     const invalidImagePrompt = model?.id === IMAGE_MODEL &&
       (typeof text !== "string" || !text.trim() || text.length > 2000 || images?.length || comments?.length || msg.quotes?.length);
     const recent = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM turns WHERE started>?", Date.now() - 60_000).one().n;
-    if (this.task || recent >= 10 || !model || invalidImagePrompt || !validContent(content) || !validSnapshot(snapshot) ||
+    const context = messageContext(msg);
+    if (!context || this.task || recent >= 10 || !model || invalidImagePrompt || !validContent(content) || !validSnapshot(snapshot) ||
         !Number.isSafeInteger(designRevision) || new TextEncoder().encode(raw).length > 1_800_000) {
       const message = this.task ? "另一个窗口正在生成回复，请稍后重试。" : recent >= 10 ? "发送频繁，请稍后重试。" : "内容不符合要求，请减少图片或评论。";
       // A rejected submission is not a turn. Don't retain it or broadcast it to other tabs.
       ws.send(JSON.stringify({ v: 1, type: "rejected", seq: 0, turnId, message }));
       return;
     }
-    await this.start(state.sessionId, turnId, content, snapshot, designRevision, model);
+    await this.start(state.sessionId, turnId, content, snapshot, designRevision, model, context);
   }
 
   private async start(sessionId: string, turnId: string, content: Content, snapshot: Snapshot, designRevision: number,
-    model: { id: string; name: string }) {
+    model: { id: string; name: string }, context: MessageContext) {
     const history: History = [];
     for (const row of this.sql.exec<{ prompt: string; reply: string }>(
       "SELECT prompt, reply FROM turns WHERE reply <> '' ORDER BY started DESC LIMIT 6",
@@ -274,8 +294,15 @@ export class CloverSession extends DurableObject<Bindings> {
     this.publish(turnId, { type: "tool_started", turnId, callId, name: image ? "render_image" : "read_design",
       title: image ? "生成设计图" : "读取当前方案" });
     const summary = (snapshot.truncated ? "部分方案：" : "") + snapshot.rooms.length + " 个房间，" +
-      snapshot.furniture.length + " 件家具";
+      snapshot.furniture.length + " 件家具" + (context.assistant ? " · " + context.assistant.name : "");
     if (!image) this.publish(turnId, { type: "tool_finished", turnId, callId, status: "succeeded", summary });
+    if (!image && context.knowledge?.length) {
+      const ref = crypto.randomUUID();
+      this.publish(turnId, { type: "tool_started", turnId, callId: ref, name: "knowledge",
+        title: "参考 " + context.knowledge.length + " 条资料" });
+      this.publish(turnId, { type: "tool_finished", turnId, callId: ref, status: "succeeded",
+        summary: context.knowledge.map((hit, i) => "[" + (i + 1) + "] " + hit.title).join("\n") });
+    }
     let reply = "", pending = "", last = 0;
     const flush = () => {
       if (pending) this.publish(turnId, { type: "assistant_delta", turnId, delta: pending });
@@ -301,7 +328,7 @@ export class CloverSession extends DurableObject<Bindings> {
         reply += delta;
         if (reply.length > 32000) throw new Error("oversized response");
         if (Date.now() - last >= 65) flush();
-      }, model.id);
+      }, model.id, context);
       signal.throwIfAborted();
       flush();
       const actionId = edits ? crypto.randomUUID() : null;
