@@ -104,6 +104,9 @@ importers:
       '@tanstack/react-query':
         specifier: ^5.86.0
         version: 5.99.0(react@19.2.5)
+      '@tanstack/react-virtual':
+        specifier: ^3.15.3
+        version: 3.15.3(react-dom@19.2.5(react@19.2.5))(react@19.2.5)
       '@tarikjabiri/dxf':
         specifier: ^2.9.0
         version: 2.9.0
@@ -1716,6 +1719,15 @@ packages:
     resolution: {integrity: sha512-OY2bCqPemT1LlqJ8Y2CUau4KELnIhhG9Ol3ZndPbdnB095pRbPo1cHuXTndg8iIwtoHTgwZjyaDnQ0xD0mYwAw==}
     peerDependencies:
       react: ^18 || ^19
+
+  '@tanstack/react-virtual@3.15.3':
+    resolution: {integrity: sha512-wKsV7pkmzp0dtZ4NImBaTph4zxYNE8HGSIXod424L4crIFlLkcJU0fxIMeh0SFznTrMV3pXMD6BcNtrn9gCMjw==}
+    peerDependencies:
+      react: ^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0
+      react-dom: ^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0
+
+  '@tanstack/virtual-core@3.22.1':
+    resolution: {integrity: sha512-2J0eSn/KcSCY9uhKQ9FjCKX3itD2U3rHDbI1cJt6c+0VmQI8Al1urfRsUsRlSS7KuFB4iKNdxg870nazEGUW8A==}
 
   '@tarikjabiri/dxf@2.9.0':
     resolution: {integrity: sha512-Ox32ynIo5cE2s8oErEWLhcq9CN8Cqu36hKLsE0r173yyq0WePNGIMz+5Y761XD+dSa5ElS4fqWCQaKYp2i+qhw==}
@@ -4978,6 +4990,14 @@ snapshots:
     dependencies:
       '@tanstack/query-core': 5.99.0
       react: 19.2.5
+
+  '@tanstack/react-virtual@3.15.3(react-dom@19.2.5(react@19.2.5))(react@19.2.5)':
+    dependencies:
+      '@tanstack/virtual-core': 3.22.1
+      react: 19.2.5
+      react-dom: 19.2.5(react@19.2.5)
+
+  '@tanstack/virtual-core@3.22.1': {}
 
   '@tarikjabiri/dxf@2.9.0': {}
 

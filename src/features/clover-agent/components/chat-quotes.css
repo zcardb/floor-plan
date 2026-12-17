@@ -1,0 +1,50 @@
+.clover-quote-add {
+  position: fixed;
+  z-index: 40;
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--ctl-md);
+  padding: 0 10px;
+  gap: 6px;
+  white-space: nowrap;
+  border-radius: var(--ctl-radius);
+  border: 1px solid hsl(var(--border));
+  box-shadow: var(--shadow-segment), var(--shadow-panel);
+  background: hsl(var(--popover));
+  color: hsl(var(--popover-foreground));
+  font-size: var(--fs-control);
+  font-weight: 500;
+  user-select: none;
+}
+.clover-quote-add[hidden] { display: none; }
+.clover-quote-add svg { color: hsl(var(--muted-foreground)); }
+.clover-quote-add:hover { background: hsl(var(--secondary)); }
+.clover-quote-add:focus-visible { outline: 2px solid hsl(var(--ring)); outline-offset: 1px; }
+.clover-quotes {
+  display: grid;
+  gap: var(--sp-col);
+  min-width: 0;
+}
+.clover-attachments > * + .clover-quotes { margin-top: var(--sp-col); }
+.clover-quotes li, .clover-quote-row { min-width: 0; }
+.clover-quote-row, .clover-quotes blockquote {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+.clover-quotes blockquote {
+  min-width: 0;
+  flex: 1;
+  color: hsl(var(--muted-foreground));
+  font-size: var(--fs-control);
+  line-height: 1.6;
+}
+.clover-quotes blockquote svg { margin-top: 3px; flex: none; }
+.clover-quotes blockquote span { white-space: pre-wrap; overflow-wrap: anywhere; }
+.clover-quote-row blockquote { padding: 5px 0; }
+.clover-quote-row blockquote span { max-height: 3lh; overflow: auto; scrollbar-width: thin; }
+.clover-user .clover-quotes blockquote { border-left: 2px solid hsl(var(--foreground) / .2); padding-left: var(--sp-col); }
+.clover-user .clover-quotes p { margin-top: 4px; }
+@media (max-width: 600px), (pointer: coarse) {
+  .clover-quote-add { min-height: 34px; }
+}

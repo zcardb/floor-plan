@@ -8,7 +8,7 @@
 
 - `useProjects()`：会话与项目状态（工作室页面持有唯一实例），类型 `ProjectSummary`、`SaveStatus`
 - `projectPage(request, filters)`：云端项目分页列表（`interior_project_page`）
-- `ProjectMenu` 与类型 `ProjectNavigation`：编辑器顶栏项目菜单
+- `ProjectMenu` 与类型 `ProjectNavigation`：编辑器项目菜单。对话栏传入 `triggerTitle` 和 `history` 时，Logo 旁显示当前会话名，项目操作下方改为会话历史；不传历史时保留原项目菜单。
 - `ProjectManager`：项目管理页（lazy）
 - 类型 `NewProjectInput`：新建项目的输入（AI 新建项目也产出它）
 

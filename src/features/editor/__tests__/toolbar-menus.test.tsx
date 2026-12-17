@@ -28,9 +28,10 @@ import { SoftwareSoonItem } from '@/components/software-soon-item/software-soon-
 import { ViewMenu, LAYER_ITEMS } from '../components/view-menu';
 import { SidePanel } from '../components/side-panel';
 import { CanvasRail, RailButton } from '../components/canvas-rail';
+import { RailWallMenu, SceneViewMenu } from '../components/rail-tools';
 import { Button } from '@/components/ui/button';
 import { EditorTooltip } from '@/components/ui/editor-tooltip';
-import { DropdownMenuItem, DropdownMenuSubContent, DropdownMenuSubTrigger } from '@/components/ui/dropdown-menu';
+import { DropdownMenuContent, DropdownMenuItem, DropdownMenuSubContent, DropdownMenuSubTrigger } from '@/components/ui/dropdown-menu';
 import { Layers3, LogIn } from 'lucide-react';
 import type { ProjectSummary } from '@/features/projects/hooks/use-projects';
 
@@ -341,6 +342,42 @@ describe('视图设置 ViewMenu', () => {
 });
 
 describe('统一侧栏与画布竖条', () => {
+  it('默认距画布右侧 20px，侧栏打开、收起和短画布都按可用尺寸自动定位', () => {
+    const host = { clientWidth: 1000, clientHeight: 800 };
+    const rail = { style: { transform: '' }, offsetWidth: 64, offsetHeight: 390 };
+    CanvasRail({ sidePanel: null, stage: { current: host as HTMLElement }, onToggle: vi.fn(), tools: null });
+    state.refs[0].current = rail;
+    const position = state.effects[0];
+    position();
+    expect(rail.style.transform).toBe('translate3d(916px,205px,0)');
+    host.clientWidth -= 340;
+    host.clientHeight = 530;
+    position();
+    expect(rail.style.transform).toBe('translate3d(576px,100px,0)');
+    rail.offsetHeight = 66;
+    position();
+    expect(rail.style.transform).toBe('translate3d(576px,232px,0)');
+  });
+  it('2D 墙体和 3D 视图菜单向左打开，手机横排时向上打开', () => {
+    const renderers = [
+      () => RailWallMenu({ tool: 'select', setTool: vi.fn(), addItem: vi.fn(), onReset: vi.fn(), clearActions: [] }),
+      () => SceneViewMenu({ cut: false, night: false, onIso: vi.fn(), onTop: vi.fn(), onCut: vi.fn(), onNight: vi.fn() }),
+    ];
+    try {
+      for (const render of renderers) {
+        state.values = [];
+        state.cursor = 0;
+        const menu = render();
+        expect(nodes(menu).find(n => n.type === DropdownMenuContent)!.props.side).toBe('left');
+        vi.stubGlobal('matchMedia', () => ({ matches: true }));
+        menu.props.onOpenChange(true);
+        state.cursor = 0;
+        expect(nodes(render()).find(n => n.type === DropdownMenuContent)!.props.side).toBe('top');
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
   it('侧栏保留轻量标题行（标题 + 关闭），内容包在可滚动区里；只读时整体禁用', () => {
     const onClose = vi.fn();
     const tree = nodes(SidePanel({ title: '家具列表', onClose, children: '内容' }));
@@ -394,6 +431,7 @@ describe('统一侧栏与画布竖条', () => {
     expect(button.props.className).toBe('canvas-rail-button active');
     expect(text(nodes(button).find(n => n.props.className === 'canvas-rail-label')!.props.children as ReactNode)).toBe('选择');
     const panel = nodes(RailButton({ icon: null, label: '户型', title: '户型设置', open: true }));
+    expect(panel.find(n => n.type === EditorTooltip)!.props.side).toBe('left');
     expect(panel.find(n => n.type === 'button')!.props).toMatchObject({ 'aria-label': '户型设置', 'aria-pressed': true, className: 'canvas-rail-button is-open' });
     const menu = nodes(RailButton({ icon: null, label: '视图', menu: true, badge: true }));
     const trigger = menu.find(n => n.type === 'button')!;

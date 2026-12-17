@@ -37,7 +37,7 @@ export const connectionMachine = createMachine<ConnectionState, ConnectionEvent>
   states: CONNECTION_STATES,
   transitions: {
     idle: { connect: "authorizing" },
-    authorizing: { ticket: "connecting", reject: "expired", fail: "unavailable", disconnect: "idle" },
+    authorizing: { ticket: "connecting", reject: "expired", close: "reconnecting", fail: "unavailable", disconnect: "idle" },
     connecting: { open: "online", close: "reconnecting", reject: "expired", fail: "unavailable", disconnect: "idle" },
     online: { close: "reconnecting", expire: "expired", disconnect: "idle" },
     reconnecting: { retry: "authorizing", reject: "expired", fail: "unavailable", disconnect: "idle" },
@@ -53,5 +53,5 @@ export const CONNECTION_LABELS: Record<ConnectionState, string> = {
   online: "已连接",
   reconnecting: "重连中",
   expired: "登录已过期",
-  unavailable: "服务未接入",
+  unavailable: "暂不可用",
 };

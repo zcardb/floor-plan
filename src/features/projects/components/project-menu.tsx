@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { Check, ChevronDown, Loader2 } from 'lucide-react';
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent,
@@ -28,6 +28,9 @@ interface Props extends ProjectNavigation {
   project: ProjectSummary;
   loggedIn: boolean;
   onBack: () => void;
+  /** 对话栏复用此菜单：标题显示当前会话，历史区由调用方提供，取代账号区。 */
+  triggerTitle?: string;
+  history?: ReactNode;
   /** 底部账号区：游客「登录」，已登录显示邮箱 +「退出登录」。不传则不显示。 */
   email?: string;
   loggingOut?: boolean;
@@ -60,9 +63,9 @@ export function ProjectSwitchList({ p, pending, onPick }: { p: Props; pending: s
 }
 
 /**
- * 工具条左侧：Logo + 当前项目名，同一个点击区。
+ * 工具条左侧：Logo + 当前项目名或对话名，同一个点击区。
  * 下拉是一个窄菜单：返回（项目管理）/ 新建项目 ▸ / 切换项目 ▸，后两项悬停展开二级菜单；
- * 分隔线下是账号区（游客「登录」，已登录邮箱 +「退出登录」）。项目的重命名、删除只在项目管理页做，这里不放。
+ * 分隔线下是账号区或会话历史。项目的重命名、删除只在项目管理页做，这里不放。
  */
 export function ProjectMenu(p: Props) {
   const [pending, setPending] = useState<string | null>(null);
@@ -85,17 +88,20 @@ export function ProjectMenu(p: Props) {
     duplicate: p.onDuplicate && (() => void duplicate()),
   });
   const busy = !!pending || duplicating || creation.importing || creation.submitting;
-  const name = p.project.name;
+  const withHistory = !!p.history;
+  const name = withHistory ? p.triggerTitle?.trim() || '设计对话' : p.project.name;
   return <>
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <button type="button" className="project-menu-trigger" aria-label={'项目：' + name} aria-busy={busy}>
+        <button type="button" className="project-menu-trigger" aria-label={(withHistory ? '切换对话：' : '项目：') + name} aria-busy={busy}>
           <Logo size={24} />
           <span className="project-menu-title">{name}</span>
           {busy ? <Loader2 className="animate-spin" size={14} /> : <ChevronDown size={14} />}
         </button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="toolbar-menu project-menu" onCloseAutoFocus={event => { if (creation.dialogOpen) event.preventDefault(); }}>
+      <DropdownMenuContent align="start" className={withHistory ? 'toolbar-menu clover-session-menu' : 'toolbar-menu project-menu'}
+        onEscapeKeyDown={event => { if (withHistory && (event.isComposing || event.keyCode === 229)) event.preventDefault(); }}
+        onCloseAutoFocus={event => { if (creation.dialogOpen) event.preventDefault(); }}>
         {p.loggedIn && <DropdownMenuItem className="project-menu-entry" disabled={busy} onSelect={p.onBack}>返回</DropdownMenuItem>}
         {p.loggedIn && p.onCreateProject && <DropdownMenuSub>
           <DropdownMenuSubTrigger className="project-menu-entry" disabled={busy}>新建项目</DropdownMenuSubTrigger>
@@ -109,13 +115,20 @@ export function ProjectMenu(p: Props) {
             <ProjectSwitchList p={p} pending={pending} onPick={row => void open(row)} />
           </DropdownMenuSubContent>
         </DropdownMenuSub>
-        {(p.onLogin || p.onLogout) && <DropdownMenuSeparator />}
-        {!p.loggedIn && p.onLogin && <DropdownMenuItem className="project-menu-entry" onSelect={p.onLogin}>登录</DropdownMenuItem>}
-        {p.loggedIn && p.onLogout && <>
-          {p.email && <DropdownMenuLabel className="project-menu-email" title={p.email}>{p.email}</DropdownMenuLabel>}
-          <DropdownMenuItem className="project-menu-entry" disabled={p.loggingOut} onSelect={p.onLogout}>
-            退出登录{p.loggingOut && <Loader2 className="animate-spin" />}
-          </DropdownMenuItem>
+        {(withHistory || p.onLogin || p.onLogout) && <DropdownMenuSeparator />}
+        {withHistory ? (
+          // 保留历史区输入框、按钮的原生键盘行为，不触发菜单的按字母定位或方向键导航。
+          <div role="group" aria-label="会话历史" className="contents" onKeyDown={event => event.stopPropagation()}>
+            {p.history}
+          </div>
+        ) : <>
+          {!p.loggedIn && p.onLogin && <DropdownMenuItem className="project-menu-entry" onSelect={p.onLogin}>登录</DropdownMenuItem>}
+          {p.loggedIn && p.onLogout && <>
+            {p.email && <DropdownMenuLabel className="project-menu-email" title={p.email}>{p.email}</DropdownMenuLabel>}
+            <DropdownMenuItem className="project-menu-entry" disabled={p.loggingOut} onSelect={p.onLogout}>
+              退出登录{p.loggingOut && <Loader2 className="animate-spin" />}
+            </DropdownMenuItem>
+          </>}
         </>}
       </DropdownMenuContent>
     </DropdownMenu>

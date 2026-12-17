@@ -123,7 +123,7 @@ describe('家具组合与颜色', () => {
     const h = harness('door', false, { design, selection: { kind: 'furniture', id: 'a' } });
     const pickers = elements(h.element).filter(node => node.type === ColorPicker);
     expect(pickers).toHaveLength(1);
-    expect(pickers[0]!.props).toMatchObject({ variant: 'swatch', value: '#efe6d8', label: '家具颜色' });
+    expect(pickers[0]!.props).toMatchObject({ variant: 'field', value: '#efe6d8', label: '家具颜色' });
     expect(elements(h.element).some(node => node.type === 'input')).toBe(false);
   });
 });
@@ -139,6 +139,17 @@ const collectText = (tree: React.ReactNode): string => {
   return tree && typeof tree === 'object' && 'props' in tree ? collectText((tree as ReactElement<{ children?: React.ReactNode }>).props.children) : '';
 };
 describe('Visual editor 悬浮提示覆盖', () => {
+  it('默认仅在对象右侧放置一行内联评论，空间不足时翻到左边', () => {
+    const renderComment = vi.fn(() => <textarea aria-label="评论内容" />);
+    const h = harness('door', false, { renderComment });
+    expect(renderComment).toHaveBeenCalledWith(expect.any(Function), null);
+    expect(elements(h.element).some(n => n.type === 'textarea')).toBe(true);
+    expect(elements(h.element).some(n => n.props.className === 'selection-property-scroll')).toBe(false);
+    h.update({ left: 50, top: 100, right: 150, bottom: 150 });
+    expect(h.node.style.transform).toBe('translate3d(158px,103px,0)');
+    h.update({ left: 500, top: 100, right: 760, bottom: 150 });
+    expect(h.node.style.transform).toBe('translate3d(242px,103px,0)');
+  });
   const walk = (tree: React.ReactNode, insideTooltip = false): { label?: string; covered: boolean }[] => {
     if (Array.isArray(tree)) return tree.flatMap(child => walk(child, insideTooltip));
     if (!tree || typeof tree !== 'object' || !('props' in tree)) return [];

@@ -24,7 +24,8 @@ project-root/
 │   └── integrations/supabase/ Supabase 客户端与类型（自动生成，不手改）
 ├── scripts/                   架构与测试目录检查
 ├── docs/                      架构、接口方案、UI 规范、跨模块功能规范
-└── supabase/                  数据库迁移与 Edge Functions
+├── supabase/                  数据库迁移与 Edge Functions
+└── worker/                    设计会话的 Cloudflare Worker、Durable Object 与部署配置
 ```
 
 ## 新增代码放在哪里

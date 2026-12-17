@@ -1,5 +1,10 @@
-export { CloverChatColumn, CommentComposer } from "./components/clover-chat-column";
-export { useCloverAgent } from "./hooks/use-clover-agent";
+import { lazy } from "react";
+
+const loadChat = () => import("./components/clover-chat-column");
+export const CloverChatColumn = lazy(() => loadChat().then(m => ({ default: m.CloverChatColumn })));
+export const CommentComposer = lazy(() => loadChat().then(m => ({ default: m.CommentComposer })));
+export { transferGuestDraft, useCloverAgent } from "./hooks/use-clover-agent";
+export { applyDesignEdits } from "./model/design";
 export type { CloverAgent, CloverAgentPin, AgentCommentView } from "./hooks/use-clover-agent";
 export {
   targetLabel,

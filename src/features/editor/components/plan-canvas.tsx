@@ -95,9 +95,6 @@ interface Props {
   startWallTool?: () => void;
   onDimensionSelect?: (segment: DimensionSegment) => void;
   selectedDimension?: DimensionBinding;
-  /** 评论模式：点画布上的部件只选中它作为评论目标，不拖动、不改动方案。 */
-  commentMode?: boolean;
-  onCommentPick?: (s: NonNullable<Selection>) => void;
   /** 已确认评论的图钉（只读叠加层，不参与导出）。 */
   commentPins?: CanvasCommentPin[];
   onCommentPin?: (id: string) => void;
@@ -135,8 +132,6 @@ export const PlanCanvas = forwardRef<CanvasHandle, Props>(function PlanCanvas(
     startWallTool,
     onDimensionSelect,
     selectedDimension,
-    commentMode = false,
-    onCommentPick,
     commentPins,
     onCommentPin,
   },
@@ -230,21 +225,30 @@ export const PlanCanvas = forwardRef<CanvasHandle, Props>(function PlanCanvas(
       bottom: Math.max(...projected.map((p) => p[1])),
     });
   }, [design, selection, view, size, onAnchor, layers.furn]);
+  const lastFit = useRef<typeof view | null>(null);
   const fit = () => {
     const el = svg.current;
-    if (!el) return;
+    if (!el || !el.clientWidth || !el.clientHeight) return;
     const d = current.current,
       bb = planDrawingBounds(d, layers.dims);
+    // 两个侧栏同时展开时给右侧竖条及其 20px 边距留位，避免挡住尺寸标注。
+    const rail = el.closest(".workbench.has-clover.has-side-panel")?.querySelector<HTMLElement>(".canvas-rail");
+    const width = rail && matchMedia("(min-width: 1101px) and (min-height: 461px)").matches
+      ? el.clientWidth - rail.offsetWidth - 20 : el.clientWidth;
     const margin = 1400,
       w = bb.x2 - bb.x + margin * 2,
       h = bb.y2 - bb.y + margin * 2,
-      s = Math.min(el.clientWidth / w, el.clientHeight / h);
-    setView({
-      x: bb.x - margin - (el.clientWidth / s - w) / 2,
+      s = Math.min(width / w, el.clientHeight / h);
+    const next = {
+      x: bb.x - margin - (width / s - w) / 2,
       y: bb.y - margin - (el.clientHeight / s - h) / 2,
       s,
-    });
+    };
+    lastFit.current = next;
+    setView(next);
   };
+  const fitRef = useRef(fit);
+  fitRef.current = fit;
   const zoom = (k: number, p?: Point) => {
     const v = vr.current,
       el = svg.current;
@@ -268,13 +272,16 @@ export const PlanCanvas = forwardRef<CanvasHandle, Props>(function PlanCanvas(
     const observer = new ResizeObserver(() => {
       const w = el.clientWidth,
         h = el.clientHeight;
+      if (!w || !h) return;
+      const dx = (w - oldW) / 2, dy = (h - oldH) / 2;
       setSize({ w, h });
-      if (!oldW) fit();
+      // 收放对话栏时自动适应全图；用户已缩放、平移或定位则保留比例与中心点。
+      if (!oldW || vr.current === lastFit.current) fitRef.current();
       else
         setView((v) => ({
           ...v,
-          x: v.x - (w - oldW) / 2 / v.s,
-          y: v.y - (h - oldH) / 2 / v.s,
+          x: v.x - dx / v.s,
+          y: v.y - dy / v.s,
         }));
       oldW = w;
       oldH = h;
@@ -533,18 +540,6 @@ export const PlanCanvas = forwardRef<CanvasHandle, Props>(function PlanCanvas(
           oid = el.closest("[data-opening]")?.getAttribute("data-opening"),
           handle = el.closest("[data-handle]")?.getAttribute("data-handle"),
           sid = el.closest("[data-separator]")?.getAttribute("data-separator");
-        if (commentMode) {
-          // 评论模式：只挑选部件作为评论目标，不进入拖动 / 绘制，也不改动方案。
-          const rid = el.closest("[data-room]")?.getAttribute("data-room");
-          const target: Selection = fid ? selectionOf(persistentGroupOf(current.current, fid))
-            : oid ? { kind: "opening", id: oid }
-            : wid ? { kind: "wall", id: wid }
-            : sid ? { kind: "separator", id: sid }
-            : rid ? { kind: "room", id: rid } : null;
-          drag.current = null;
-          if (target) onCommentPick?.(target);
-          return;
-        }
         if (readOnly) {
           if (fid) select(selectionOf(persistentGroupOf(design, fid)));
           else if (oid) select({ kind: 'opening', id: oid });

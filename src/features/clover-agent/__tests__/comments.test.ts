@@ -54,6 +54,7 @@ describe("评论状态机", () => {
     expect(nextCommentPhase("draft", "confirm")).toBe("queued");
     expect(nextCommentPhase("queued", "send")).toBe("sent");
     expect(nextCommentPhase("sent", "start")).toBe("working");
+    expect(nextCommentPhase("sent", "resolve")).toBe("resolved");
     expect(nextCommentPhase("working", "resolve")).toBe("resolved");
   });
   it("非法转换返回 null：已解决不能再发送，已撤回不能恢复，草稿不能直接标记已解决", () => {
@@ -97,7 +98,7 @@ describe("commentsReducer", () => {
     s = apply(s, { type: "send-all" });
     expect(s.comments[0].phase).toBe("sent");
   });
-  it("目标被删除后待发送 / 已发送 / 处理中的评论转为 orphaned；恢复后待发送的回到 queued", () => {
+  it("目标被删除后已发送的评论不再重复发送，撤销删除后恢复原来的图钉和处理阶段", () => {
     let s = apply(
       initialCommentsState,
       pick("c1"), { type: "text", text: "a" }, { type: "confirm", alive: true, nextNumber: 1 },
@@ -107,15 +108,77 @@ describe("commentsReducer", () => {
     );
     s = apply(s, { type: "sync-targets", alive: () => false });
     expect(s.comments.map((c) => c.phase)).toEqual(["orphaned", "orphaned"]);
-    // c2 已经发给过 Agent，不自动回到待发送；已发出的评论对象恢复后保持 orphaned
+    expect(pendingComments(s.comments)).toEqual([]);
+    expect(pinnedComments(s.comments)).toEqual([]);
+    expect(apply(s, { type: "send-all" })).toEqual(s);
     s = apply(s, { type: "sync-targets", alive: () => true });
-    expect(s.comments.map((c) => c.phase)).toEqual(["orphaned", "orphaned"]);
+    expect(s.comments.map((c) => c.phase)).toEqual(["sent", "working"]);
+    expect(pinnedComments(s.comments).map((c) => c.number)).toEqual([1, 2]);
+    expect(pendingComments(s.comments)).toEqual([]);
     // 尚未发送过的评论：对象删除后标为 orphaned，恢复后回到 queued
     let q = apply(initialCommentsState, pick("c1"), { type: "text", text: "a" }, { type: "confirm", alive: true, nextNumber: 1 });
     q = apply(q, { type: "sync-targets", alive: () => false });
     expect(q.comments[0].phase).toBe("orphaned");
     q = apply(q, { type: "sync-targets", alive: () => true });
     expect(q.comments[0].phase).toBe("queued");
+  });
+  it("单独恢复已发送记录，允许直接解决；重复回放不产生第二个图钉，也不回退已解决状态", () => {
+    const comment: AgentComment = {
+      id: "c1", number: 8, target, targetLabel: "客厅", text: "服务端内容", images: [], phase: "sent", createdAt: 1,
+    };
+    const restore = { type: "restore-sent", comment } as const;
+    const s = apply(initialCommentsState, restore, restore);
+    expect(s.comments).toEqual([{ ...comment, dispatched: true }]);
+    expect(s.issued).toBe(8);
+    expect(pendingComments(s.comments)).toEqual([]);
+    expect(pinnedComments(s.comments)).toHaveLength(1);
+    const done = apply(s, { type: "resolve", id: "c1" }, restore);
+    expect(done.comments[0].phase).toBe("resolved");
+    expect(pinnedComments(done.comments)).toEqual([]);
+    const next = apply(done,
+      { type: "restore-sent", comment: { ...comment, id: "older", number: 4 } },
+      pick("c2"), { type: "confirm", alive: true, nextNumber: 1 },
+    );
+    expect(next.comments.map((c) => c.number)).toEqual([8, 4, 9]);
+  });
+  it("服务端记录替换同 ID 本地副本；本地草稿保留，已发送评论不可编辑或撤回", () => {
+    const local = apply(initialCommentsState, pick("c1"), { type: "confirm", alive: true, nextNumber: 1 }, pick("c2"));
+    const comment = { ...local.comments[0], text: "已收到", number: 3 };
+    const sent = apply(local, { type: "restore-sent", comment });
+    expect(sent.comments).toEqual([{ ...comment, phase: "sent", dispatched: true }, local.comments[1]]);
+    const orphaned = apply(sent, { type: "sync-targets", alive: () => false });
+    expect(apply(orphaned,
+      { type: "edit", id: "c1" },
+      { type: "update-text", id: "c1", text: "修改" },
+      { type: "withdraw", id: "c1" },
+      { type: "send-all" },
+    )).toEqual(orphaned);
+    const done = apply(orphaned, { type: "resolve", id: "c1" }, { type: "sync-targets", alive: () => true });
+    expect(done.comments[0].phase).toBe("resolved");
+    expect(pendingComments(done.comments)).toEqual([]);
+  });
+  it("已发送的孤立评论不挤占下一轮，未发送的孤立评论仍可随消息提交一次", () => {
+    const s = apply(initialCommentsState, pick("c1"), { type: "confirm", alive: true, nextNumber: 1 },
+      { type: "send-all" }, { type: "sync-targets", alive: () => false },
+      pick("c2"), { type: "confirm", alive: false, nextNumber: 2 }, { type: "resolve", id: "c2" });
+    expect(pendingComments(s.comments).map((c) => c.id)).toEqual(["c2"]);
+    const next = apply(s, { type: "send-all" });
+    expect(next.comments[0]).toBe(s.comments[0]);
+    expect(next.comments[1].dispatched).toBe(true);
+    expect(pendingComments(next.comments)).toEqual([]);
+  });
+  it("历史图钉碰到同编号待发评论时只重排待发编号，历史处理进度可随对象恢复", () => {
+    const local = apply(initialCommentsState, pick("new"), { type: "confirm", alive: true, nextNumber: 1 });
+    const restored = apply(local,
+      { type: "restore-sent", comment: { ...local.comments[0], id: "past", phase: "orphaned" } },
+      { type: "start", id: "past" },
+      { type: "sync-targets", alive: () => true },
+    );
+    expect(restored.comments.map(({ id, number, phase }) => [id, number, phase])).toEqual([
+      ["new", 2, "queued"], ["past", 1, "working"],
+    ]);
+    expect(restored.issued).toBe(2);
+    expect(pendingComments(restored.comments)).toEqual([restored.comments[0]]);
   });
   it("编辑待发送评论回到草稿，同时只保留一条草稿", () => {
     let s = apply(initialCommentsState, pick("c1"), { type: "text", text: "a" }, { type: "confirm", alive: true, nextNumber: 1 });
@@ -143,7 +206,8 @@ describe("评论目标", () => {
     expect(targetExists(design, target)).toBe(false);
     expect(targetLabel(design, target)).toBeNull();
     expect(targetAnchor(design, target)).toBeNull();
-    const withRoom = { ...design, rooms: [{ ...design.rooms[0] ?? { id: "room-1", name: "客厅", rings: [[[0, 0], [4000, 0], [4000, 3000], [0, 3000]]], mat: "wood" }, id: "room-1", name: "客厅", rings: [[[0, 0], [4000, 0], [4000, 3000], [0, 3000]]] }] };
+    const withRoom = blankDesign({ width: 4000, depth: 3000 });
+    Object.assign(withRoom.rooms[0], { id: "room-1", name: "客厅" });
     expect(targetExists(withRoom, target)).toBe(true);
     expect(targetLabel(withRoom, target)).toBe("客厅");
     expect(targetAnchor(withRoom, target)).toEqual([2000, 1500]);

@@ -29,6 +29,7 @@ src/
 scripts/                                  架构 / 测试目录检查脚本
 docs/                                     架构、接口方案、UI 规范与跨模块功能规范
 supabase/                                 数据库迁移与 Edge Functions
+worker/                                   Clover Worker 和按会话隔离的 Durable Object，单独构建部署
 ```
 
 ## 2. 依赖规则
@@ -120,7 +121,7 @@ Enter 平台与脚手架按固定路径读写这些文件，不移动、不改�
 
 ```bash
 pnpm exec tsc -p tsconfig.app.json --noEmit
-pnpm test                 # vitest run src scripts
+pnpm test                 # Vitest：前端、脚本、换票函数及 Worker
 pnpm run lint
 pnpm check:architecture   # 公开入口、共享层越界、SDK 持有者、运行时循环
 pnpm check:test-layout    # 测试位置与框架

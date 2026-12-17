@@ -11,7 +11,7 @@
 | [costs](./costs/README.md) | 方案与成本侧栏、顶栏造价、单价与材料采购编辑 | `CostPanel`、`CostChip`、`PriceField`、`MaterialProcurementEditor` | — |
 | [decor-styles](./decor-styles/README.md) | 装修风格：编辑器风格面板、风格管理与详情、我的风格 | `StylePanel`、`saveAccountStyle`、`StyleManager`（lazy） | account-library |
 | [ai-design](./ai-design/README.md) | AI 布局、AI 对话、AI 新建项目、家具图片生成、小助手管理 | `useRoomAi`、`useAiCatalog`、`useFurnitureImage`；`AiRoomDialog`、`AiChatPanel`、`AiCreateProjectDialog`、`FurnitureAiDialog`、`AssistantManager`（均 lazy）及类型 | projects（仅类型） |
-| [clover-agent](./clover-agent/README.md) | 克洛弗 Agent 的对话栏、评论与节点引用、连接状态、材料上传与户型草案（第一阶段：本地评论与界面） | `CloverChatColumn`、`CommentComposer`、`useCloverAgent`、`targetLabel`、`commentsReducer`、`connectionMachine` | — |
+| [clover-agent](./clover-agent/README.md) | 多会话设计对话、批量评论、流式回复与修改提案 | `CloverChatColumn`、`CommentComposer`（lazy）、`useCloverAgent`、`transferGuestDraft`、`applyDesignEdits`、`targetLabel` | ai-design（图片预览） |
 | [report](./report/README.md) | 方案报告：预览与多页 A4 PDF | `ReportDialog`（轻量外壳，正文懒加载）、`loadReportExport()` | — |
 | [scene-3d](./scene-3d/README.md) | 3D 场景（three.js）：家具精修模型、材质与灯光、漫游 | `loadScene3D()` 及类型 | — |
 | [dxf-import](./dxf-import/README.md) | 导入 DXF 户型图与 JSON 方案文件 | `DxfImportDialog`、`parseDesignFile`、`IMPORT_ACCEPT`、`DXF_TEMPLATE_ID`、`DxfSource` | — |

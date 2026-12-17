@@ -1,0 +1,256 @@
+import { lazy, memo, Suspense, useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import {
+  ArrowDown, ArrowUpLeft, Armchair, Check, ChevronRight, CircleAlert, Copy, Loader2, MapPin,
+  PackageOpen, PencilRuler, RotateCcw, Route, X,
+} from "lucide-react";
+import { AiIcon } from "@/components/ai-icon/ai-icon";
+import { ErrorBoundary } from "@/components/error-boundary/error-boundary";
+import { notify } from "@/lib/notify";
+import type { CloverAgent } from "../hooks/use-clover-agent";
+import type { ChatMessage } from "../model/chat";
+import type { CommentPayload } from "../model/protocol";
+import { ChatButton, Images } from "./chat-controls";
+import { SentQuotes } from "./chat-quotes";
+
+const ChatMarkdown = lazy(() => import("./chat-markdown"));
+
+const suggestions = [
+  { icon: Route, label: "检查户型动线", text: "帮我检查当前户型的动线，找出通行不便的地方，给出调整建议。" },
+  { icon: Armchair, label: "优化客厅布局", text: "帮我优化客厅的家具摆放，兼顾日常活动和会客。" },
+  { icon: PackageOpen, label: "规划更多收纳", text: "在不影响采光和通行的前提下，哪里还可以增加收纳空间？" },
+];
+
+function Starters({ onSelect }: { onSelect: (text: string) => void }) {
+  return (
+    <div className="clover-starters">
+      <AiIcon size={24} />
+      <h3>你好，我是小筑</h3>
+      {suggestions.map(({ icon: Icon, label, text }) => (
+        <button key={label} type="button" onClick={() => onSelect(text)}>
+          <Icon size={16} />
+          {label}
+          <ArrowUpLeft size={14} />
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function CopyMessage({ text }: { text: string }) {
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      notify.success("已复制");
+    } catch {
+      notify.fail("复制失败，请选中文字后手动复制");
+    }
+  };
+  return <ChatButton label="复制消息" onClick={copy}><Copy size={14} /></ChatButton>;
+}
+
+function ToolMessage({ message, expanded, onToggle }: { message: ChatMessage; expanded?: boolean; onToggle: (open: boolean) => void }) {
+  const { title, text, status } = message;
+  const icon = status === "running" ? <Loader2 size={14} className="animate-spin" aria-label="运行中" />
+    : status === "failed" ? <CircleAlert size={14} aria-label="失败" />
+    : status === "cancelled" ? <X size={14} aria-label="已停止" />
+    : <Check size={14} aria-label="已完成" />;
+  const progress = status === "running" ? "执行中" : status === "failed" ? "执行失败" : status === "cancelled" ? "已停止" : "已完成";
+  return (
+    <details className="clover-tool" data-status={status} open={expanded ?? status === "failed"}
+      onToggle={event => onToggle(event.currentTarget.open)}>
+      <summary>{icon}<span>处理过程</span><span>{title || "工具调用"}</span><ChevronRight size={13} /></summary>
+      <p>{text || progress}</p>
+    </details>
+  );
+}
+
+interface Context {
+  agent: CloverAgent;
+  onLocate?: (id: string) => void;
+}
+
+function SentComment({ comment, agent, onLocate }: Context & { comment: CommentPayload }) {
+  const live = agent.comments.find(c => c.id === comment.id);
+  const resolved = live?.phase === "resolved";
+  const orphaned = live ? !live.alive : comment.orphaned;
+  return (
+    <div className="clover-reference">
+      <div className="clover-reference-head">
+        <span className="clover-pin-number">{comment.number}</span>
+        <strong>{comment.targetLabel}</strong>
+        {orphaned ? <span className="clover-orphan-tag">对象已不存在</span> : live && onLocate && (
+          <ChatButton label={`定位评论 ${comment.number}`} onClick={() => onLocate(comment.id)}><MapPin size={14} /></ChatButton>
+        )}
+        {resolved ? <span>已解决</span> : live && !orphaned && (
+          <ChatButton label={`标记评论 ${comment.number} 为已解决`} disabled={agent.connection !== "online" || agent.busy}
+            onClick={() => agent.resolve(comment.id)}><Check size={15} /></ChatButton>
+        )}
+      </div>
+      {comment.text && <p>{comment.text}</p>}
+      <Images images={comment.imageUrls} />
+    </div>
+  );
+}
+
+function Proposal({ message, agent }: { message: ChatMessage; agent: CloverAgent }) {
+  const { id, title, status, text } = message;
+  const done = status === "succeeded" ? "已应用" : status === "failed" ? "未能应用" : "未应用";
+  return (
+    <div className="clover-proposal" data-status={status}>
+      <strong><PencilRuler size={15} />{title || "方案修改"}</strong>
+      <p>{text}</p>
+      {status === "running" ? (
+        <div className="clover-decision">
+          <button type="button" className="clover-ghost-button" disabled={agent.connection !== "online"} onClick={() => agent.confirm(id, false)}>拒绝</button>
+          <button type="button" className="clover-primary-button" disabled={agent.connection !== "online"} onClick={() => agent.confirm(id, true)}>应用修改</button>
+        </div>
+      ) : <span>{done}</span>}
+    </div>
+  );
+}
+
+function Message({ message, agent, onLocate }: Context & { message: ChatMessage }) {
+  const { role, text, status } = message;
+  switch (role) {
+    case "user":
+      return (
+        <article className="clover-user" aria-label="我">
+          <SentQuotes quotes={message.quotes ?? []} />
+          {message.comments?.map(c => <SentComment key={c.id} comment={c} agent={agent} onLocate={onLocate} />)}
+          <Images images={message.images} />
+          {text && <p>{text}</p>}
+          {text && <CopyMessage text={text} />}
+        </article>
+      );
+    case "assistant":
+      if (message.images?.length) {
+        const src = message.images[0];
+        return <article className="clover-assistant" aria-label="小筑">
+          <a href={src} target="_blank" rel="noreferrer">
+            <img src={src} alt="查看生成的设计图" referrerPolicy="no-referrer" className="rounded-md w-full aspect-[4/3] object-contain" />
+          </a>
+        </article>;
+      }
+      return text ? (
+        <article className="clover-assistant" aria-label="小筑" data-message-id={message.id}>
+          <div className="clover-markdown">
+            <ErrorBoundary fallback={<p className="whitespace-pre-wrap">{text}</p>}>
+              <Suspense fallback={<p>{text}</p>}><ChatMarkdown text={text} /></Suspense>
+            </ErrorBoundary>
+          </div>
+          {status !== "running" && <CopyMessage text={text} />}
+        </article>
+      ) : null;
+    case "proposal": return <Proposal message={message} agent={agent} />;
+    case "notice": return <p className="clover-notice">{text}</p>;
+    case "error":
+      return (
+        <div role="alert" className="clover-error">
+          <CircleAlert size={14} />
+          <span>{text}</span>
+          {message.retryable && (
+            <button type="button" className="clover-link-button" disabled={agent.busy || agent.connection !== "online"}
+              onClick={() => agent.retryTurn(message.id)}><RotateCcw size={13} />重试</button>
+          )}
+        </div>
+      );
+  }
+}
+
+/** 使用持久消息 ID 做锚点。prepend 和流式增高交由同一套测量处理，避免再次手动补偿滚动偏移。 */
+const Transcript = memo(function Transcript({ agent, onLocate }: Context) {
+  const viewport = useRef<HTMLDivElement>(null);
+  const { messages, busy, hasOlder, loadingOlder, loadOlder } = agent;
+  const [following, setFollowing] = useState(true);
+  const [expanded, setExpanded] = useState(new Map<string, boolean>());
+  const previousTop = useRef(0);
+  const getItemKey = useCallback((index: number) => messages[index].id, [messages]);
+  const list = useVirtualizer({
+    count: messages.length,
+    getScrollElement: () => viewport.current,
+    getItemKey,
+    estimateSize: index => messages[index].role === "assistant" ? 110 : 64,
+    initialRect: { width: 340, height: 600 },
+    anchorTo: "end",
+    followOnAppend: true,
+    scrollEndThreshold: 32,
+    overscan: 5,
+    paddingStart: hasOlder ? 44 : 12,
+  });
+  const last = messages[messages.length - 1];
+  const latestUser = last.role === "user" ? last.id : null;
+  const waiting = busy && agent.connection === "online" &&
+    !messages.some(m => m.role === "proposal" && m.status === "running") &&
+    !(last.role === "tool" && last.status === "running");
+
+  useLayoutEffect(() => {
+    if (latestUser) list.scrollToEnd();
+  }, [latestUser, list]);
+  useLayoutEffect(() => {
+    // 输入框增高、侧栏变化会改变可视高度；只有在跟随期间才重新到底。
+    if (!following || !viewport.current) return;
+    list.scrollToEnd();
+    const observer = new ResizeObserver(() => list.scrollToEnd());
+    observer.observe(viewport.current);
+    return () => observer.disconnect();
+  }, [following, list]);
+
+  return (
+    <>
+      <div className="clover-messages" ref={viewport} role="log" aria-label="对话记录" aria-live="off"
+        onScroll={e => {
+          // React 的元素滚动回调可能早于虚拟列表的原生监听，读取本次事件的实际位置。
+          const { scrollTop: top, scrollHeight, clientHeight } = e.currentTarget;
+          const up = top < previousTop.current;
+          previousTop.current = top;
+          setFollowing(scrollHeight - top - clientHeight <= 32);
+          if (up && top < 80 && hasOlder && !loadingOlder) loadOlder();
+        }}>
+        <div className="clover-transcript" style={{ height: list.getTotalSize() }}>
+          {hasOlder && (
+            <button className="clover-older" type="button" disabled={loadingOlder} onClick={loadOlder}>
+              {loadingOlder ? <><Loader2 size={14} className="animate-spin" />正在加载…</> : "加载更早的消息"}
+            </button>
+          )}
+          {list.getVirtualItems().map(row => {
+            const message = messages[row.index];
+            return (
+              <div key={row.key} className="clover-row" ref={list.measureElement} data-index={row.index}
+                style={{ transform: `translateY(${row.start}px)` }}>
+                {message.role === "tool" ? (
+                  <ToolMessage message={message} expanded={expanded.get(message.id)}
+                    onToggle={open => setExpanded(prev => new Map(prev).set(message.id, open))} />
+                ) : <Message message={message} agent={agent} onLocate={onLocate} />}
+                {waiting && row.index === messages.length - 1 && (
+                  <div className="clover-waiting" role="status">
+                    <Loader2 size={14} className="animate-spin" />
+                    {last.role === "assistant" && last.text ? "正在回复" : "正在处理"}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+      {!following && (
+        <ChatButton className="clover-jump" label="回到最新消息" onClick={() => list.scrollToEnd()}>
+          <ArrowDown size={15} />
+        </ChatButton>
+      )}
+    </>
+  );
+});
+
+export function ChatThread({ agent, onLocate, onSelect }: Context & { onSelect: (text: string) => void }) {
+  return (
+    <div className="clover-thread">
+      {agent.messages.length > 0 ? <Transcript agent={agent} onLocate={onLocate} /> : (
+        <div className="clover-messages">
+          {agent.busy ? <div className="clover-waiting" role="status"><Loader2 size={14} className="animate-spin" />正在发送</div>
+            : <Starters onSelect={onSelect} />}
+        </div>
+      )}
+    </div>
+  );
+}

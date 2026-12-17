@@ -28,7 +28,7 @@ import { OpeningDistances } from '../components/opening-distances';
 type CanvasProps = React.ComponentProps<typeof PlanCanvas>;
 type Handlers = Pick<React.SVGProps<SVGSVGElement>, 'onPointerDown' | 'onPointerMove' | 'onPointerUp' | 'onPointerCancel' | 'onMouseDown' | 'onDoubleClick' | 'onContextMenu'>;
 const event = (x: number, y = 0, id = 1, attribute = 'data-opening', value = 'opening') => ({
-  button: 0, pointerId: id, clientX: x, clientY: y,
+  button: 0, pointerId: id, clientX: x, clientY: y, preventDefault: vi.fn(),
   target: { closest: (selector: string) => selector === `[${attribute}]` ? { getAttribute: () => value } : null },
 }) as unknown as PointerEvent<SVGSVGElement>;
 
@@ -249,31 +249,20 @@ describe('PlanCanvas 门窗事件链', () => {
   });
 });
 
-describe('PlanCanvas 评论模式', () => {
-  it('点选部件只作为评论目标，不选中、不拖动、不改动方案', () => {
+describe('PlanCanvas 选择与编辑共用入口', () => {
+  it('单击开口只选中对象，不产生撤销记录', () => {
     const h = harness();
-    const pick = vi.fn();
-    const props = { ...h.props, commentMode: true, onCommentPick: pick };
-    hooks.refs = []; hooks.states = [];
-    const handlers = h.component.render(props, null).props;
-    handlers.onPointerDown!(event(2000, 0, 1, 'data-opening', 'opening'));
-    handlers.onPointerMove!(event(3000));
-    handlers.onPointerUp!(event(3000));
-    expect(pick).toHaveBeenCalledWith({ kind: 'opening', id: 'opening' });
-    expect(pick).toHaveBeenCalledTimes(1);
-    expect(h.select).not.toHaveBeenCalled();
-    expect(h.preview).not.toHaveBeenCalled();
+    h.handlers.onPointerDown!(event(2000));
+    h.handlers.onPointerUp!(event(2000));
+    expect(h.select).toHaveBeenCalledWith({ kind: 'opening', id: 'opening' });
     expect(h.commit).not.toHaveBeenCalled();
   });
-  it('点在空白处不产生评论目标', () => {
+  it('拖动同一对象仍走画布原有预览和提交路径', () => {
     const h = harness();
-    const pick = vi.fn();
-    const props = { ...h.props, commentMode: true, onCommentPick: pick };
-    hooks.refs = []; hooks.states = [];
-    const handlers = h.component.render(props, null).props;
-    handlers.onPointerDown!(event(2000, 0, 1, 'data-nothing', 'x'));
-    handlers.onPointerUp!(event(2000));
-    expect(pick).not.toHaveBeenCalled();
-    expect(h.commit).not.toHaveBeenCalled();
+    h.handlers.onPointerDown!(event(2000));
+    h.handlers.onPointerMove!(event(3000));
+    h.handlers.onPointerUp!(event(3000));
+    expect(h.preview).toHaveBeenCalled();
+    expect(h.commit).toHaveBeenCalledOnce();
   });
 });

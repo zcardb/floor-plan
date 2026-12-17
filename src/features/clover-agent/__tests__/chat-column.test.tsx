@@ -1,8 +1,14 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { blankDesign } from "@/lib/floor-plan/templates";
 import { CloverChatColumn, CommentComposer } from "../components/clover-chat-column";
+import ChatMarkdown from "../components/chat-markdown";
+import { SessionList } from "../components/session-menu";
+import { pagedListFake } from "@/hooks/use-paged-list.testing";
+import { CHAT_LIMITS } from "../model/chat";
+import { CHAT_MODELS } from "../model/models";
 import type { CloverAgent } from "../hooks/use-clover-agent";
+
+vi.mock("@/hooks/use-paged-list", () => import("@/hooks/use-paged-list.testing"));
 
 const agent = (overrides: Partial<CloverAgent> = {}): CloverAgent => ({
   connection: "unavailable",
@@ -20,7 +26,29 @@ const agent = (overrides: Partial<CloverAgent> = {}): CloverAgent => ({
   withdraw: vi.fn(),
   updateText: vi.fn(),
   resolve: vi.fn(),
-  sendAll: vi.fn(() => false),
+  composerDraft: { text: "", files: [] },
+  setComposerDraft: vi.fn(),
+  model: CHAT_MODELS[0].id,
+  setModel: vi.fn(),
+  draftKey: "user:project:session",
+  sessions: {
+    current: { id: "s1", title: "客厅方案" },
+    loading: false,
+    version: 3,
+    source: vi.fn(),
+    open: vi.fn(),
+    create: vi.fn(),
+    rename: vi.fn(),
+  },
+  hasOlder: false,
+  loadingOlder: false,
+  loadOlder: vi.fn(),
+  messages: [],
+  busy: false,
+  cancel: vi.fn(),
+  retryTurn: vi.fn(),
+  confirm: vi.fn(),
+  sendAll: vi.fn(async () => false),
   retry: vi.fn(),
   ...overrides,
 });
@@ -39,31 +67,152 @@ const pendingComment = {
 };
 
 describe("CloverChatColumn", () => {
+  it("发送操作栏显示所选模型，生成中禁用选择但不阻止停止", () => {
+    const model = CHAT_MODELS[0];
+    const render = (busy: boolean) => renderToStaticMarkup(<CloverChatColumn
+      agent={agent({ busy, connection: "online", model: model.id })} loggedIn login={vi.fn()} onSelectObject={vi.fn()} />);
+    const available = render(false);
+    expect(available).toContain('aria-label="评论"');
+    expect(available).not.toContain("退出评论");
+    expect(available).toContain(`aria-label="选择模型：${model.name}"`);
+    expect(available).toContain(`<span>${model.name}</span>`);
+    expect(available).not.toMatch(/<button(?=[^>]*选择模型：)[^>]*disabled/);
+    const busy = render(true);
+    expect(busy).toMatch(/<button(?=[^>]*选择模型：)[^>]*disabled/);
+    expect(busy).toContain('aria-label="停止生成"');
+  });
   it("游客看到对话栏与登录提示，发送按钮可点击（点击后触发登录）", () => {
     const html = renderToStaticMarkup(<CloverChatColumn agent={agent({ connection: "idle", reason: "" })} loggedIn={false} login={vi.fn()} />);
     expect(html).toContain("设计对话");
-    expect(html).toContain("未连接");
-    expect(html).toContain("登录后即可把评论发给 Agent");
+    expect(html).toContain("你好，我是小筑");
+    expect(html).toContain("未登录");
+    expect(html).toContain("登录后可发送消息");
     expect(html).toContain("aria-label=\"发送\"");
     expect(html).not.toMatch(/aria-label="发送"[^>]*disabled/);
-    expect(html).not.toContain("对话服务尚未接入，暂时无法发送");
+    expect(html).not.toContain("对话服务尚未接入");
+    expect(html).toMatch(/aria-label="新建对话"[^>]*disabled/);
+  });
+
+  it("会话切换与新建只在已有会话时可用，生成中禁用", () => {
+    const render = (props: Partial<CloverAgent>) => renderToStaticMarkup(
+      <CloverChatColumn agent={agent({ connection: "online", ...props })} loggedIn login={vi.fn()}
+        renderProjectMenu={({ triggerTitle, history }) => <><button>{triggerTitle}</button>{history}</>} />,
+    );
+    expect(render({})).toContain(">客厅方案</button>");
+    expect(render({})).toContain("会话历史");
+    expect(render({})).toContain("新建对话");
+    const offline = render({ sessions: { ...agent().sessions, current: null } });
+    expect(offline).toContain(">设计对话</button>");
+    expect(offline).toMatch(/<input(?=[^>]*搜索历史对话)[^>]*disabled/);
+    expect(render({ busy: true })).toContain("本轮回复结束或停止后可切换对话");
+    expect(render({ busy: true })).toMatch(/<button(?=[^>]*新建对话)[^>]*disabled/);
+  });
+
+  it("对话列表走分页契约，标记当前项并支持重命名、继续加载和重试", () => {
+    const { sessions } = agent();
+    const render = () => renderToStaticMarkup(<SessionList sessions={sessions} reason="" />);
+    pagedListFake.reset();
+    pagedListFake.remote.list = [sessions.current, { id: "s2", title: "书房" }];
+    pagedListFake.remote.total = 21;
+    const html = render();
+    expect(pagedListFake.options?.key).toBe("3:");
+    const first = { page: 1, pageSize: 20 };
+    pagedListFake.options?.remote?.(first);
+    expect(sessions.source).toHaveBeenCalledWith(first, "");
+    expect(html).toContain('aria-current="true"');
+    expect(html).toMatch(/<input(?=[^>]*搜索历史对话)[^>]*maxLength="60"/i);
+    expect(html).toContain("重命名对话：书房");
+    expect(html).toContain("正在加载更多");
+    pagedListFake.error = "读取失败";
+    expect(render()).toContain("重试");
+    pagedListFake.reset();
   });
 
   it("已登录但服务未接入：显示真实原因、禁用发送、提供重新连接", () => {
     const html = renderToStaticMarkup(<CloverChatColumn agent={agent()} loggedIn login={vi.fn()} />);
-    expect(html).toContain("服务未接入");
-    expect(html).toContain("对话服务尚未接入，暂时无法发送");
+    expect(html).toContain("暂不可用");
+    expect(html).toContain("对话服务尚未接入");
     expect(html).toMatch(/aria-label="发送"[^>]*disabled/);
     expect(html).toContain("重新连接");
   });
 
-  it("已连接时显示已连接状态，有待发送评论才可发送", () => {
+  it("已连接时显示已连接状态，空白时禁用发送，单独的评论可以发送", () => {
     const empty = renderToStaticMarkup(<CloverChatColumn agent={agent({ connection: "online", reason: "" })} loggedIn login={vi.fn()} />);
     expect(empty).toContain("已连接");
     expect(empty).toMatch(/aria-label="发送"[^>]*disabled/);
     const withComment = renderToStaticMarkup(<CloverChatColumn agent={agent({ connection: "online", reason: "", pending: [pendingComment] })} loggedIn login={vi.fn()} />);
     expect(withComment).toContain("1 条评论待发送");
     expect(withComment).not.toMatch(/aria-label="发送"[^>]*disabled/);
+  });
+
+  it("恢复文字草稿，纯文字可以发送，超过长度上限时保留内容并提示", () => {
+    const renderText = (text: string) => renderToStaticMarkup(
+      <CloverChatColumn agent={agent({ connection: "online", composerDraft: { text, files: [] } })} loggedIn login={vi.fn()} />,
+    );
+    expect(renderText("   ")).toMatch(/aria-label="发送"[^>]*disabled/);
+    expect(renderText("客厅采光怎么样？")).toContain("客厅采光怎么样？");
+    expect(renderText("客厅采光怎么样？")).not.toMatch(/aria-label="发送"[^>]*disabled/);
+    const long = "字".repeat(CHAT_LIMITS.maxTextLength + 1);
+    expect(renderText(long)).toContain(long);
+    expect(renderText(long)).toContain(`最多输入 ${CHAT_LIMITS.maxTextLength} 字`);
+    expect(renderText(long)).toMatch(/aria-label="发送"[^>]*disabled/);
+  });
+
+  it("串联用户评论、工具、流式回复；生成中只有停止入口", () => {
+    const html = renderToStaticMarkup(<CloverChatColumn agent={agent({
+      connection: "online", busy: true, messages: [
+        { id: "u", role: "user", text: "还有这个", comments: [{ ...pendingComment, imageUrls: [] }] },
+        { id: "t", role: "tool", title: "读取当前方案", status: "succeeded", text: "共 3 个房间" },
+        { id: "a", role: "assistant", text: "正在分析客厅采光", status: "running" },
+      ],
+    })} loggedIn login={vi.fn()} />);
+    expect(html).toContain("把这里换成落地窗");
+    expect(html).toMatch(/还有这个[\s\S]*读取当前方案[\s\S]*共 3 个房间[\s\S]*正在分析客厅采光/);
+    expect(html).toContain('aria-label="停止生成"');
+    expect(html).not.toContain('aria-label="发送"');
+    expect(html).not.toContain("你好，我是小筑");
+    expect(html).toContain('aria-label="小筑"');
+    expect(html).toContain("处理过程");
+  });
+
+  it("长历史仅挂载可见区附近的消息，向上加载时禁用重复请求", () => {
+    const render = (loadingOlder: boolean) => renderToStaticMarkup(<CloverChatColumn agent={agent({
+      connection: "online", hasOlder: true, loadingOlder,
+      messages: Array.from({ length: 400 }, (_, i) => ({ role: "user", id: String(i), text: `问题 ${i}` })),
+    })} loggedIn login={vi.fn()} />);
+    const html = render(false);
+    expect(html).toContain("加载更早的消息");
+    expect(html).toContain("问题 0");
+    expect(html.match(/class="clover-row"/g)?.length).toBeLessThan(30);
+    expect(render(true)).toMatch(/class="clover-older"[^>]*disabled/);
+  });
+
+  it("只对待确认修改显示操作，只对允许重试的错误显示重试", () => {
+    const render = (pending: boolean) => renderToStaticMarkup(<CloverChatColumn agent={agent({
+      connection: "online", messages: [
+        { id: "p", role: "proposal", text: "沙发右移 200 mm", status: pending ? "running" : "succeeded" },
+        { id: "e", role: "error", text: "网络断开", retryable: pending },
+      ],
+    })} loggedIn login={vi.fn()} />);
+    const waiting = render(true);
+    expect(waiting).toContain("应用修改");
+    expect(waiting).toContain("拒绝");
+    expect(waiting).toContain("重试");
+    const done = render(false);
+    expect(done).toContain("已应用");
+    expect(done).not.toContain("应用修改");
+    expect(done).not.toContain("重试");
+  });
+
+  it("Markdown 支持表格和安全外链，不执行原始 HTML 或加载模型给出的图片", () => {
+    const html = renderToStaticMarkup(<ChatMarkdown text={[
+      "**房间** [参考](https://example.org) [链接](javascript:alert) <img src=x onerror=alert(1)> ![图片](https://example.org/tracker)",
+      "", "| 位置 | 尺寸 |", "| --- | --- |", "| 客厅 | 3m |",
+    ].join("\n")} />);
+    expect(html).toContain("<strong>房间</strong>");
+    expect(html).toContain("<table>");
+    expect(html).toContain('rel="noopener noreferrer"');
+    expect(html).not.toMatch(/javascript:|<img|tracker|onerror/);
   });
 
   it("待发送评论显示编号、部件名、文字与图片；对象已不存在时给出标记且不提供定位", () => {
@@ -90,20 +239,33 @@ describe("CloverChatColumn", () => {
 
 describe("CommentComposer", () => {
   const draft = { ...pendingComment, number: 0, phase: "draft" as const, text: "", images: [] };
+  it("选中对象即可输入，不抢焦点，只有展开时才显示属性和取消", () => {
+    const collapsed = renderToStaticMarkup(<CommentComposer inline onEdit={vi.fn()} agent={agent()} />);
+    expect(collapsed).toContain('placeholder="添加评论…"');
+    expect(collapsed).not.toMatch(/autofocus|取消评论|aria-label="发送"/i);
+    expect(collapsed).toContain('aria-label="展开编辑"');
+    expect(collapsed).toContain('aria-label="添加图片"');
+    const expanded = renderToStaticMarkup(<CommentComposer inline onEdit={vi.fn()} agent={agent()}><div>属性区域</div></CommentComposer>);
+    expect(expanded).toMatch(/收起编辑[\s\S]*描述这些更改…[\s\S]*属性区域[\s\S]*取消评论[\s\S]*确认评论/);
+  });
   it("草稿为空时不能确认；有文字后可以确认", () => {
     const empty = renderToStaticMarkup(<CommentComposer agent={agent({ draft })} />);
     expect(empty).toContain("客厅");
-    expect(empty).toContain("评论会加入左侧输入框");
-    expect(empty).toMatch(/确认评论<\/button>/);
-    expect(empty).toMatch(/disabled=""[^>]*>确认评论/);
+    expect(empty).not.toContain("评论会加入左侧输入框");
+    expect(empty).not.toContain('aria-label="发送"');
+    expect(empty).not.toContain('选择模型：');
+    expect(empty).toMatch(/aria-label="确认评论"[^>]*disabled/);
     const filled = renderToStaticMarkup(<CommentComposer agent={agent({ draft: { ...draft, text: "换成一米八的床" } })} />);
-    expect(filled).not.toMatch(/disabled=""[^>]*>确认评论/);
+    expect(filled).toContain('aria-label="确认评论"');
+    expect(filled).not.toMatch(/aria-label="确认评论"[^>]*disabled/);
   });
   it("没有草稿时不渲染", () => {
     expect(renderToStaticMarkup(<CommentComposer agent={agent({ draft: null })} />)).toBe("");
   });
-  it("评论目标标签存在且草稿属于当前设计", () => {
-    const design = blankDesign();
-    expect(design.rooms.length).toBeGreaterThanOrEqual(0);
+  it("附图允许不另填文字，可以预览和移除", () => {
+    const html = renderToStaticMarkup(<CommentComposer agent={agent({ draft: { ...draft, images: pendingComment.images } })} />);
+    expect(html).toContain("预览 窗.png");
+    expect(html).toContain("移除图片 窗.png");
+    expect(html).not.toMatch(/aria-label="确认评论"[^>]*disabled/);
   });
 });

@@ -1,8 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { notify } from "@/lib/notify";
 import type { Design, Point } from "@/lib/floor-plan/types";
-import { requestSessionTicket } from "../api/session";
-import { connectionMachine, type ConnectionState } from "../model/connection";
+import { useConversation } from "./use-conversation";
+import { useSessions, type SessionControls } from "./use-sessions";
+import type { ConnectionState } from "../model/connection";
+import type { ChatMessage } from "../model/chat";
+import type { DesignEdit, DesignResult } from "../model/design";
+import { prepareContent } from "../model/attachments";
+import type { ReplyQuote } from "../model/protocol";
 import {
   commentsReducer,
   draftComment,
@@ -33,12 +38,21 @@ export interface CloverAgentPin {
 
 export interface CloverAgentOptions {
   projectId: string;
+  ownerId?: string;
+  applyDesign: (revision: number, edits: DesignEdit[]) => DesignResult;
   /** 已登录且不是只读模板时才尝试连接；游客只保留本地草稿，发送时去登录。 */
   connected: boolean;
   design: Design;
 }
 
 export interface CloverAgent {
+  model: string;
+  setModel: (id: string) => void;
+  hasOlder: boolean;
+  loadingOlder: boolean;
+  loadOlder: () => void;
+  sessions: SessionControls;
+  draftKey: string;
   connection: ConnectionState;
   /** 无法连接时的说明（未接入 / 登录已过期等），空字符串表示无特别说明。 */
   reason: string;
@@ -55,7 +69,14 @@ export interface CloverAgent {
   withdraw: (id: string) => void;
   updateText: (id: string, text: string) => void;
   resolve: (id: string) => void;
-  sendAll: () => boolean;
+  messages: ChatMessage[];
+  busy: boolean;
+  cancel: () => void;
+  confirm: (id: string, approved: boolean) => void;
+  retryTurn: (id: string) => void;
+  composerDraft: ComposerDraft;
+  setComposerDraft: (draft: ComposerDraft) => void;
+  sendAll: (text?: string, files?: File[], quotes?: ReplyQuote[]) => Promise<boolean>;
   retry: () => void;
 }
 
@@ -63,7 +84,17 @@ export interface CloverAgent {
  * 评论草稿与待发送评论的会话内缓存：登录成功后工作台会按新用户重新挂载，
  * 未发送的评论和图片预览不能因此丢失，所以按项目留在内存里，刷新页面即清空。
  */
-const commentCache = new Map<string, CommentsState>();
+type ComposerDraft = { text: string; files: File[]; quotes?: ReplyQuote[] };
+const drafts = new Map<string, { composer: ComposerDraft; state: CommentsState }>();
+
+/** A guest project receives a new id on its first explicit save to the cloud. */
+export function transferGuestDraft(from: string, owner: string, projectId: string) {
+  const source = "guest:" + from;
+  const draft = drafts.get(source);
+  if (!draft) return;
+  drafts.set(owner + ":" + projectId, draft);
+  drafts.delete(source);
+}
 
 const revoke = (images: CommentImage[]) => {
   if (typeof URL === "undefined" || typeof URL.revokeObjectURL !== "function") return;
@@ -76,47 +107,40 @@ const revoke = (images: CommentImage[]) => {
  * 克洛弗 Agent 的会话与评论状态。
  * 连接状态由 connectionMachine 驱动；评论由 commentsReducer 驱动，本 hook 只负责副作用（换票、图片本地预览、回收）。
  */
-export function useCloverAgent({ projectId, connected, design }: CloverAgentOptions): CloverAgent {
-  const [connection, setConnection] = useState<ConnectionState>("idle");
-  const [reason, setReason] = useState("");
-  const [commentState, setCommentState] = useState<CommentsState>(commentCache.get(projectId) ?? initialCommentsState);
+export function useCloverAgent(options: CloverAgentOptions): CloverAgent {
+  const { projectId, design, ownerId } = options;
+  const scope = (ownerId ?? "guest") + ":" + projectId;
+  const { sessions, selected, onSession } = useSessions(projectId, scope);
+  const key = selected ? scope + ":" + selected : scope;
+  const cached = () => drafts.get(key) ?? {
+    composer: { text: "", files: [] }, state: initialCommentsState,
+  };
+  const cache = useRef(cached());
+  const [activeKey, setActiveKey] = useState(key);
+  const [commentState, setCommentState] = useState<CommentsState>(cache.current.state);
+  if (activeKey !== key) {
+    cache.current = cached();
+    setActiveKey(key);
+    setCommentState(cache.current.state);
+  }
   const comments = commentState.comments;
-  useEffect(() => { commentCache.set(projectId, commentState); }, [projectId, commentState]);
-  const [attempt, setAttempt] = useState(0);
+  const { submit, ...conversation } = useConversation(options, setCommentState, selected, onSession);
   const seq = useRef(0);
-  const connectionRef = useRef(connection);
-  connectionRef.current = connection;
-  const newId = () => `c${Date.now().toString(36)}-${++seq.current}`;
+  const newId = () => crypto.randomUUID();
 
-  // 连接：登录后向 Enter Cloud 换取连接票据。Worker 未部署时停在 unavailable 并说明原因。
   useEffect(() => {
-    if (!connected || !projectId) {
-      setConnection("idle");
-      setReason("");
-      return;
-    }
-    let cancelled = false;
-    const current = connectionRef.current;
-    const event = current === "reconnecting" || current === "unavailable" || current === "expired" ? "retry" : "connect";
-    setConnection(connectionMachine.step(current, event).state);
-    setReason("");
-    void (async () => {
-      const outcome = await requestSessionTicket(projectId);
-      if (cancelled) return;
-      if (outcome.kind === "ticket") {
-        // 已拿到票据；WebSocket 传输通道在下一阶段接入，这里如实报告尚未启用，不假装已连接。
-        setConnection("unavailable");
-        setReason("连接通道尚未启用");
-      } else if (outcome.kind === "unauthorized") {
-        setConnection("expired");
-        setReason(outcome.message);
-      } else {
-        setConnection("unavailable");
-        setReason(outcome.message);
-      }
-    })();
-    return () => { cancelled = true; };
-  }, [connected, projectId, attempt]);
+    const pending = comments.filter(c => !c.dispatched);
+    cache.current.state = { issued: commentState.issued, comments: pending };
+    const { text, files, quotes } = cache.current.composer;
+    if (pending.length || text || files.length || quotes?.length) drafts.set(key, cache.current);
+    else drafts.delete(key);
+  }, [key, commentState, comments]);
+
+  function setComposerDraft(draft: ComposerDraft) {
+    cache.current.composer = draft;
+    if (draft.text || draft.files.length || draft.quotes?.length || cache.current.state.comments.length) drafts.set(key, cache.current);
+    else drafts.delete(key);
+  }
 
   // 目标对象被删除后，待发送 / 已发送 / 处理中的评论标为「对象已不存在」；对象恢复（撤销删除）后回到待发送。
   useEffect(() => {
@@ -174,24 +198,25 @@ export function useCloverAgent({ projectId, connected, design }: CloverAgentOpti
   const withdraw = useCallback((id: string) => {
     const target = comments.find((c) => c.id === id);
     if (target) revoke(target.images);
-    setCommentState({ ...commentState, comments: commentState.comments.filter((c) => c.id !== id) });
-  }, [commentState, comments]);
+    setCommentState(prev => commentsReducer(prev, { type: "withdraw", id }));
+  }, [comments]);
 
   const updateText = useCallback((id: string, text: string) => {
     setCommentState(commentsReducer(commentState, { type: "update-text", id, text }));
   }, [commentState]);
 
-  const resolve = useCallback((id: string) => {
-    setCommentState(commentsReducer(commentState, { type: "resolve", id }));
-  }, [commentState]);
-
-  const sendAll = useCallback(() => {
-    if (connection !== "online") return false;
-    setCommentState(commentsReducer(commentState, { type: "send-all" }));
-    return true;
-  }, [connection, commentState]);
-
-  const retry = useCallback(() => setAttempt((a) => a + 1), []);
+  async function sendAll(text = "", files: File[] = [], quotes: ReplyQuote[] = []) {
+    const pending = pendingComments(comments);
+    try {
+      const payload = await prepareContent(text, files, pending, c => targetExists(design, c.target));
+      if (!await submit({ ...payload, quotes })) return false;
+      for (const c of pending) revoke(c.images);
+      return true;
+    } catch {
+      notify.fail("无法读取图片，请更换图片后再试");
+      return false;
+    }
+  }
 
   const views: AgentCommentView[] = comments.map((c) => {
     const alive = targetExists(design, c.target);
@@ -199,8 +224,13 @@ export function useCloverAgent({ projectId, connected, design }: CloverAgentOpti
   });
 
   return {
-    connection,
-    reason,
+    ...conversation,
+    sessions,
+    draftKey: key,
+    reason: options.ownerId && !options.connected && !projectId.startsWith("builtin-template:")
+      ? "请先将项目保存到云端" : conversation.reason,
+    composerDraft: cache.current.composer,
+    setComposerDraft,
     comments: views,
     draft: views.find((v) => v.phase === "draft") ?? null,
     pending: pendingComments(views),
@@ -213,8 +243,6 @@ export function useCloverAgent({ projectId, connected, design }: CloverAgentOpti
     cancelDraft,
     withdraw,
     updateText,
-    resolve,
     sendAll,
-    retry,
   };
 }

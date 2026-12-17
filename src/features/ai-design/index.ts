@@ -11,6 +11,7 @@ export { VIEW_LABEL as FURNITURE_VIEW_LABEL, defaultAdjustImage } from './model/
 /* AI 界面较重（提示词编辑、结果预览、Markdown 渲染），一律首次打开时才下载。 */
 export const AiRoomDialog = lazy(() => import('./components/ai-room-dialog').then(m => ({ default: m.AiRoomDialog })));
 export const AiChatPanel = lazy(() => import('./components/ai-chat-panel').then(m => ({ default: m.AiChatPanel })));
+export const ImagePreview = lazy(() => import('./components/image-preview').then(m => ({ default: m.ImagePreview })));
 export const AiCreateProjectDialog = lazy(() => import('./components/ai-create-project-dialog').then(m => ({ default: m.AiCreateProjectDialog })));
 /** 账号家具图片的 AI 调整。 */
 export const FurnitureAiDialog = lazy(() => import('./components/furniture-ai-dialog').then(m => ({ default: m.FurnitureAiDialog })));

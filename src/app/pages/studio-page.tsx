@@ -3,6 +3,7 @@ import { projectPage, type ProjectSummary, useProjects } from '@/features/projec
 import type { PageSource } from '@/lib/paging';
 import { useAccountCosts } from '@/contexts/account-costs/use-account-costs';
 import { Workbench } from '@/features/editor';
+import { transferGuestDraft } from '@/features/clover-agent';
 import { AccountCostSaveContext, CostDefaultsContext } from '@/contexts/account-costs/cost-defaults-context';
 import { useStudioRoute } from '../hooks/use-studio-route';
 import { createProject } from '@/lib/floor-plan/templates';
@@ -23,7 +24,7 @@ const StudioPage=()=>{
   const route=useStudioRoute(projects,cmsDirty),view=route.view,goToActive=route.goToActive;
   // 登录弹窗第一次打开后才挂载，之后保持挂载以保留关闭动画。
   const setAuthOpen=(open:boolean)=>{if(open)setAuthMounted(true);setAuthOpenState(open);};
-  const pendingCloud=useRef(false),guestSave=useRef(projects.saveGuestToCloud);
+  const pendingCloud=useRef<string|null>(null),guestSave=useRef(projects.saveGuestToCloud);
   guestSave.current=projects.saveGuestToCloud;
   const owner=projects.session?.user.id;
   // 打开 / 新建 / 复制成功后把地址切到该项目；游客只有一份本机草稿，始终停在首页。
@@ -37,13 +38,24 @@ const StudioPage=()=>{
     if(ok){trackProjectCreated({method:'manual',template});notify.success('已复制为「'+name+'」');}
     return entered(ok);
   };
-  const login=()=>{setAuthIntent(null);setAuthOpen(true);};
+  const login=()=>{pendingCloud.current=null;setAuthIntent(null);setAuthOpen(true);};
   // 游客顶部的「登录并保存到云端」：先记下意图，登录成功后转存并直接进入该项目。
-  const cloudSave=async()=>{if(owner)return false;pendingCloud.current=true;setAuthIntent('cloud');setAuthOpen(true);return false;};
-  useEffect(()=>{if(!owner||!pendingCloud.current)return;pendingCloud.current=false;void guestSave.current().then(ok=>{if(ok)goToActive();});},[owner,goToActive]);
+  const cloudSave=async()=>{if(owner)return false;pendingCloud.current=projects.active?.id;setAuthIntent('cloud');setAuthOpen(true);return false;};
+  const current = projects.current;
+  useEffect(()=>{
+    const from = pendingCloud.current;
+    if(!owner || !from)return;
+    pendingCloud.current=null;
+    void guestSave.current().then(ok=>{
+      const project = current();
+      if (!ok || !project?.cloud) return;
+      transferGuestDraft(from, owner, project.id);
+      goToActive();
+    });
+  },[owner,goToActive,current]);
   const loading=(label:string)=><div className="studio-restoring"><ManagementLoading heading label={label} /></div>;
   if(!projects.ready)return loading('恢复工作室');
   const workbench=view.kind==='guest'||route.projectReady;
-  return <CostDefaultsContext.Provider value={owner?costs.settings:{}}><AccountCostSaveContext.Provider value={owner?costs.save:null}>{view.kind==='cms'?<Suspense fallback={loading('加载内容')}><AccountCMS key={owner} projects={projects} costs={costs} tab={view.tab} styleId={view.styleId} onTab={tab=>route.goTo(cmsPath(tab))} onStyle={id=>route.goTo(id?stylePath(id):cmsPath('styles'))} onDirty={setCmsDirty} pendingLeave={route.pendingLeave} opened={goToActive}/></Suspense>:!workbench?loading(view.kind==='project'?'打开项目':'恢复工作室'):projects.active?<Workbench key={(owner||'guest')+projects.active.id} project={projects.active} projectNavigation={{cloudProjects:owner?menuProjects:undefined,localProjects:owner?[...projects.guests,...projects.builtins]:projects.builtins,onOpen:async row=>entered(await projects.open(row)),onCreateProject:owner?async project=>entered(await projects.create(project,true)):undefined,onDuplicate:owner?duplicateProject:undefined}} createFromTemplate={async id=>{const ok=await projects.create(createProject(id),true);if(ok)trackProjectCreated({method:'manual',template:id});return entered(ok);}} update={projects.update} status={projects.status} loggedIn={!!owner} email={projects.session?.user.email} projects={()=>void manage()} login={login} logout={()=>void projects.signOut()} loggingOut={projects.signingOut} cloudSave={cloudSave} guestEdits={projects.guestEdits}/>:null}{authMounted&&<Suspense fallback={null}><AuthDialog open={authOpen} intent={authIntent} onOpenChange={v=>{setAuthOpen(v);if(!v)setAuthIntent(null);}}/></Suspense>}</AccountCostSaveContext.Provider></CostDefaultsContext.Provider>;
+  return <CostDefaultsContext.Provider value={owner?costs.settings:{}}><AccountCostSaveContext.Provider value={owner?costs.save:null}>{view.kind==='cms'?<Suspense fallback={loading('加载内容')}><AccountCMS key={owner} projects={projects} costs={costs} tab={view.tab} styleId={view.styleId} onTab={tab=>route.goTo(cmsPath(tab))} onStyle={id=>route.goTo(id?stylePath(id):cmsPath('styles'))} onDirty={setCmsDirty} pendingLeave={route.pendingLeave} opened={goToActive}/></Suspense>:!workbench?loading(view.kind==='project'?'打开项目':'恢复工作室'):projects.active?<Workbench key={(owner||'guest')+projects.active.id} project={projects.active} projectNavigation={{cloudProjects:owner?menuProjects:undefined,localProjects:owner?[...projects.guests,...projects.builtins]:projects.builtins,onOpen:async row=>entered(await projects.open(row)),onCreateProject:owner?async project=>entered(await projects.create(project,true)):undefined,onDuplicate:owner?duplicateProject:undefined}} createFromTemplate={async id=>{const ok=await projects.create(createProject(id),true);if(ok)trackProjectCreated({method:'manual',template:id});return entered(ok);}} update={projects.update} status={projects.status} ownerId={owner} loggedIn={!!owner} email={projects.session?.user.email} projects={()=>void manage()} login={login} logout={()=>void projects.signOut()} loggingOut={projects.signingOut} cloudSave={cloudSave} guestEdits={projects.guestEdits}/>:null}{authMounted&&<Suspense fallback={null}><AuthDialog open={authOpen} intent={authIntent} onOpenChange={v=>{setAuthOpen(v);if(!v)setAuthIntent(null);}}/></Suspense>}</AccountCostSaveContext.Provider></CostDefaultsContext.Provider>;
 };
 export default StudioPage;

@@ -6,7 +6,7 @@ import { wallKindName } from "@/lib/floor-plan/wall-policy";
 /** 非空的部件选择：一条评论只针对画布上的一个对象。 */
 export type CommentTarget = NonNullable<Selection>;
 
-/** 评论里附带的图片。当前为本地预览（blob: 地址），接入 Worker 后再上传为私有存储地址。 */
+/** 评论图片：发送前使用本地预览，恢复后使用消息里返回的图片。 */
 export interface CommentImage {
   id: string;
   name: string;
@@ -29,6 +29,8 @@ export interface AgentComment {
   createdAt: number;
   /** 是否已经随某条消息发给过 Agent；发过的评论在对象恢复后不会自动回到待发送。 */
   dispatched?: boolean;
+  /** 对象被删除时保留处理进度，撤销删除不会把处理中重置成待发送。 */
+  orphanedFrom?: "sent" | "working";
 }
 
 export const COMMENT_LIMITS = {
@@ -42,11 +44,11 @@ export function isImageFile(file: { type: string }): boolean {
 }
 
 /** 校验待附加的图片：只收图片，单张不超过 10 MB，一条评论最多 4 张。返回可加入的与拒绝原因。 */
-export function screenImages(
+export function screenImages<T extends { type: string; size: number; name?: string }>(
   existing: number,
-  files: { type: string; size: number; name?: string }[],
-): { accepted: { type: string; size: number; name?: string }[]; rejected: string[] } {
-  const accepted: { type: string; size: number; name?: string }[] = [];
+  files: readonly T[],
+): { accepted: T[]; rejected: string[] } {
+  const accepted: T[] = [];
   const rejected: string[] = [];
   let room = Math.max(0, COMMENT_LIMITS.maxImages - existing);
   for (const file of files) {
@@ -64,15 +66,18 @@ export const COMMENT_PHASES: readonly CommentPhase[] = [
   "draft", "queued", "sent", "working", "resolved", "orphaned", "withdrawn",
 ];
 
-export type CommentEvent = "confirm" | "cancel" | "edit" | "send" | "start" | "resolve" | "orphan" | "restore" | "withdraw";
+export type CommentEvent = "confirm" | "cancel" | "edit" | "send" | "start" | "resolve" | "orphan" | "restore" | "restore-sent" | "restore-working" | "withdraw";
 
 const COMMENT_TRANSITIONS: Record<CommentPhase, Partial<Record<CommentEvent, CommentPhase>>> = {
   draft: { confirm: "queued", cancel: "withdrawn" },
   queued: { edit: "draft", send: "sent", orphan: "orphaned", withdraw: "withdrawn" },
-  sent: { start: "working", orphan: "orphaned" },
+  sent: { start: "working", resolve: "resolved", orphan: "orphaned" },
   working: { resolve: "resolved", orphan: "orphaned" },
   resolved: {},
-  orphaned: { edit: "draft", send: "sent", restore: "queued", withdraw: "withdrawn" },
+  orphaned: {
+    edit: "draft", send: "sent", restore: "queued", withdraw: "withdrawn",
+    "restore-sent": "sent", "restore-working": "working", resolve: "resolved",
+  },
   withdrawn: {},
 };
 
@@ -93,6 +98,7 @@ export type CommentAction =
   | { type: "edit"; id: string }
   | { type: "update-text"; id: string; text: string }
   | { type: "send-all" }
+  | { type: "restore-sent"; comment: AgentComment }
   | { type: "start"; id: string }
   | { type: "resolve"; id: string }
   | { type: "sync-targets"; alive: (target: CommentTarget) => boolean };
@@ -107,6 +113,9 @@ export const initialCommentsState: CommentsState = { comments: [], issued: 0 };
 
 const replace = (comments: AgentComment[], id: string, patch: Partial<AgentComment>) =>
   comments.map((c) => (c.id === id ? { ...c, ...patch } : c));
+
+const isPending = (comment: AgentComment) =>
+  !comment.dispatched && (comment.phase === "queued" || comment.phase === "orphaned");
 
 /**
  * 纯函数归约：所有评论变更都走这里。
@@ -172,11 +181,12 @@ export function commentsReducer(state: CommentsState, action: CommentAction): Co
       return { ...state, comments: comments.filter((c) => c.id !== draft.id) };
     }
     case "withdraw": {
+      if (!comments.some((c) => c.id === action.id && isPending(c))) return state;
       return { ...state, comments: comments.filter((c) => c.id !== action.id) };
     }
     case "edit": {
       const target = comments.find((c) => c.id === action.id);
-      if (!target) return state;
+      if (!target || !isPending(target)) return state;
       const next = nextCommentPhase(target.phase, "edit");
       if (!next) return state;
       // 同时只保留一条草稿：编辑另一条时放弃未确认的草稿
@@ -184,45 +194,68 @@ export function commentsReducer(state: CommentsState, action: CommentAction): Co
     }
     case "update-text": {
       const target = comments.find((c) => c.id === action.id);
-      if (!target || target.phase === "resolved" || target.phase === "withdrawn") return state;
+      if (!target || !isPending(target)) return state;
       return { ...state, comments: replace(comments, action.id, { text: action.text.slice(0, COMMENT_LIMITS.maxTextLength) }) };
     }
     case "send-all": {
+      if (!comments.some(isPending)) return state;
       return {
         ...state,
         comments: comments.map((c) => {
-          if (c.phase !== "queued" && c.phase !== "orphaned") return c;
+          if (!isPending(c)) return c;
           const next = nextCommentPhase(c.phase, "send");
           return next ? { ...c, phase: next, dispatched: true } : c;
         }),
       };
     }
+    case "restore-sent": {
+      const { comment } = action;
+      const existing = comments.find((c) => c.id === comment.id);
+      const phase = existing?.phase === "resolved" ? "resolved"
+        : comment.phase === "resolved" || comment.phase === "working" || comment.phase === "orphaned" ? comment.phase
+        : "sent";
+      const restored: AgentComment = { ...comment, phase, dispatched: true };
+      let issued = Math.max(state.issued, comment.number);
+      const next = comments.map((c) => {
+        if (c.id === comment.id) return restored;
+        // 等待历史回放时本地可能已分配图钉；只调整尚未发出的编号。
+        if (!c.dispatched && c.number === comment.number) return { ...c, number: ++issued };
+        return c;
+      });
+      if (!existing) next.push(restored);
+      return { comments: next, issued };
+    }
     case "start": {
       const target = comments.find((c) => c.id === action.id);
+      if (target?.phase === "orphaned" && target.dispatched) {
+        return { ...state, comments: replace(comments, target.id, { orphanedFrom: "working" }) };
+      }
       const next = target && nextCommentPhase(target.phase, "start");
       return target && next ? { ...state, comments: replace(comments, action.id, { phase: next }) } : state;
     }
     case "resolve": {
       const target = comments.find((c) => c.id === action.id);
+      if (target && isPending(target)) return state;
       const next = target && nextCommentPhase(target.phase, "resolve");
       return target && next ? { ...state, comments: replace(comments, action.id, { phase: next }) } : state;
     }
     case "sync-targets": {
       let changed = false;
-      const next = comments.map((c) => {
+      const next = comments.map((c): AgentComment => {
         if (c.phase === "queued" || c.phase === "sent" || c.phase === "working") {
           if (action.alive(c.target)) return c;
           const phase = nextCommentPhase(c.phase, "orphan");
           if (!phase) return c;
           changed = true;
-          return { ...c, phase };
+          return c.phase === "queued" ? { ...c, phase } : { ...c, phase, dispatched: true, orphanedFrom: c.phase };
         }
-        // 还没发出去过的评论（含刚确认时对象就缺失的），对象恢复后回到待发送
-        if (c.phase === "orphaned" && !c.dispatched && action.alive(c.target)) {
-          const phase = nextCommentPhase(c.phase, "restore");
+        if (c.phase === "orphaned" && action.alive(c.target)) {
+          const { orphanedFrom, ...rest } = c;
+          const event = !c.dispatched ? "restore" : orphanedFrom === "working" ? "restore-working" : "restore-sent";
+          const phase = nextCommentPhase(c.phase, event);
           if (!phase) return c;
           changed = true;
-          return { ...c, phase };
+          return { ...rest, phase };
         }
         return c;
       });
@@ -242,13 +275,13 @@ export function draftComment(comments: AgentComment[]): AgentComment | null {
   return comments.find((c) => c.phase === "draft") ?? null;
 }
 
-/** 左侧输入框待发送区：queued 与 orphaned。 */
-export function pendingComments(comments: AgentComment[]): AgentComment[] {
-  return comments.filter((c) => c.phase === "queued" || c.phase === "orphaned");
+/** 左侧输入框待发送区：包括对象已删除但尚未发出的评论。 */
+export function pendingComments<T extends AgentComment>(comments: readonly T[]): T[] {
+  return comments.filter(isPending);
 }
 
 /** 画布上要显示图钉的评论：已确认且未解决、未撤回；对象已不存在的评论不画图钉。 */
-export function pinnedComments(comments: AgentComment[]): AgentComment[] {
+export function pinnedComments<T extends AgentComment>(comments: readonly T[]): T[] {
   return comments.filter((c) => c.phase === "queued" || c.phase === "sent" || c.phase === "working");
 }
 

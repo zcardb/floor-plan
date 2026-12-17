@@ -1,25 +1,20 @@
 # clover-agent
 
-克洛弗 Agent（Cloudflare Worker + 自定义 Agent + 沙箱）接入室内设计工作台。当前是**第一阶段**：界面、评论与状态机已就位，Worker 与 Enter Cloud 换票函数尚未部署。
+左栏设计对话。编辑器提供项目菜单、定位和提交方案的能力；本 Feature 管理对话、工具、图片和评论，不直接读写项目表。Worker 与后端约定见 [部署说明](../../../worker/README.md)。
 
-## 已有内容（第一阶段）
+## 入口与交互
 
-- `components/clover-chat-column.tsx`：左侧对话栏（连接状态、空状态说明、待发送评论列表、发送按钮）与画布底部的评论输入框。
-- `hooks/use-clover-agent.ts`：连接状态机（`connectionMachine`）与评论归约（`commentsReducer`）的 React 绑定；登录后向 Enter Cloud 请求换票（`api/session.ts`，函数名 `clover-agent-session`），未部署时如实停在「服务未接入」。
-- `model/comments.ts`：评论生命周期、目标对象名称 / 存在性 / 图钉位置、图片限额、发送规则（`sendIntent`）。
-- `model/connection.ts`：连接状态与中文标签。
-- `model/protocol.ts`：浏览器 ↔ Worker 的 WebSocket 消息类型与边界校验（不依赖第三方库）。
-- 共享 `lib/state-machine`：显式状态机与重连退避。
+- `CloverChatColumn` 与 `CommentComposer` 按需加载。回复使用单独加载的 Markdown / GFM 渲染，关闭 HTML 和远程图片，预览复用 ai-design 的 ImagePreview。
+- 左上角显示当前会话名；项目菜单下方是可搜索、可改名的会话历史。加号新建，收起后从画布左上重新打开。窄屏改用抽屉。
+- 点击对象即显示紧凑评论条，调节图标展开原有属性；左栏「评论」和右侧「选择」共同激活同一选择工具。确认只把该条加入草稿，支持连续批注、定位、编辑和移除。左栏只发送一次，收到服务端确认后才清空。回复不会自动解决评论。
+- 助手名为小筑。选中回复文本后可加入待发区，每段独立评论，每轮最多 10 段。消息按持久 ID 虚拟渲染，向上按 20 轮一页补齐，处理过程显示真实工具与耗时。
+- 模型菜单与 Worker 共用 `model/models.ts`。Enter 签名代转统一四种对话协议，默认 Qwen 3.8 Max。Seedream 5 单独走文生图，不发送户型、评论或引用，停止仅中止等待，不保证撤销已提交的上游计费。
+- 游客可编辑草稿，登录并转存项目后带入草稿，但不会自动发送。未登录、只读、本机项目不建立连接。
+- `useCloverAgent` 以账号、项目和会话隔离草稿。文本、评论与文件只在内存，刷新不保留未发内容。会话历史从 Worker 回放，当前选择在同一个标签页内记住。
 
-## 交互约定
+## 边界
 
-- 工具栏竖条的「评论」进入评论模式：点画布上的部件只作为评论目标，不拖动、不改方案；确认后评论进入左侧输入框并画出图钉，取消不留痕迹。
-- 选中对象后浮动工具条的「评论」直接以当前对象为评论目标。
-- 游客可见对话栏，点击发送触发登录；登录后待发送评论通过内存缓存保留（刷新页面清空）。已登录但 Worker 未连接时发送禁用并说明原因。
-- 已解决 / 已撤回的评论不画图钉；目标被删除的评论标为「对象已不存在」且不画图钉，文字仍保留。
-
-## 尚未完成（后续阶段）
-
-- Cloudflare Worker（Agent、Durable Object、Sandbox）、WebSocket 传输与断线补发、Enter Cloud 换票函数与鉴权。
-- 工具调用卡片、网页搜索来源、方案修改指令的校验与应用、撤销、破坏性操作确认。
-- 材料上传（图片 / 视频 / 语音 / 图纸）与户型草案、全部旧 AI 入口迁入。
+- `api/session.ts` 使用后端函数换票、分页搜索、新建、改名。列表由 `usePagedList` 和 `ListLoadMore` 加载。服务不可用时不生成模拟回复。
+- `api/socket.ts` 负责连接状态机、心跳、重新换票、按序号续传和未确认重发。`model/protocol.ts` 和 `model/design-edits.ts` 同时供 Worker 使用，不得引入 React 或浏览器依赖。
+- `model/chat.ts` 按序号合并事件；`model/comments.ts` 管理图钉与状态，已发评论目标恢复后不能再次进入待发区。每轮最多 8000 字、20 条评论、合计 6 张图；浏览器按上限重采样后再发送。
+- `model/design.ts` 生成受限快照，确认修改时核对版本、目标、移动范围和碰撞。通过验证才调用编辑器的 commit，整轮修改一次撤销。

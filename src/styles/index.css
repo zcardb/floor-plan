@@ -1197,7 +1197,7 @@
     background: hsl(var(--accent));
     color: hsl(var(--primary));
   }
-  /* 画布竖条：上组是当前模式的工具，下组是打开侧栏的入口，最后是收起；默认贴左边缘垂直居中，整条可拖动 */
+  /* 画布竖条：默认贴右边缘垂直居中，整条可拖动。短画布给顶部指北针和底部留白。 */
   .canvas-rail {
     position: absolute;
     top: 0;
@@ -1280,6 +1280,15 @@
   .canvas-rail-toggle > .canvas-rail-label { font-size: 10px; line-height: 12px; }
   .canvas-rail-toggle:hover { background: hsl(var(--secondary)); color: hsl(var(--foreground)); }
   .canvas-rail.collapsed .canvas-rail-toggle { height: 52px; margin-top: 0; }
+  @media (min-width: 601px) and (min-height: 461px) {
+    .canvas-rail { max-height: calc(100% - 112px); overflow-y: auto; scrollbar-width: thin; }
+    .canvas-rail-group, .canvas-rail-toggle { flex: none; }
+  }
+  @media (min-width: 601px) and (min-height: 461px) and (max-height: 570px) {
+    .canvas-rail { width: 54px; touch-action: pan-y; }
+    .canvas-rail-button, .canvas-rail-toggle, .canvas-rail.collapsed .canvas-rail-toggle { height: 36px; }
+    .canvas-rail-label { display: none; }
+  }
   .mode-hint-finish {
     flex: none;
     min-height: var(--ctl-sm);
@@ -1668,6 +1677,8 @@
     position: absolute;
     inset: 0;
     pointer-events: none;
+    /* 3D 标签会按深度写入 z-index，限制在场景内，避免盖住选中对象编辑器。 */
+    isolation: isolate;
   }
   .scene-room-label {
     font-size: 11px;
@@ -2326,18 +2337,71 @@
   z-index: 7;
   visibility: hidden;
   display: flex;
-  align-items: center;
-  gap: 3px;
-  padding: 7px;
-  border: 1px solid hsl(var(--border));
-  border-radius: 12px;
-  background: hsl(var(--card) / 0.98);
-  box-shadow: var(--shadow-panel);
+  flex-direction: column;
+  width: 294px;
+  border-radius: 22px;
+  background: hsl(var(--popover));
+  box-shadow: 0 0 0 1px hsl(var(--foreground) / .08), var(--shadow-panel);
   max-width: calc(100% - 20px);
-  flex-wrap: wrap;
+  max-height: min(336px, calc(100% - 20px));
+  overflow: hidden;
   color: hsl(var(--foreground));
-  font-size: 11px;
+  font-size: var(--fs-control);
 }
+.visual-selection-editor[data-expanded] { width: 344px; }
+.selection-loading { display: grid; place-items: center; height: 44px; }
+.selection-property-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: none;
+  height: 28px;
+  padding: 0 10px;
+  background: hsl(var(--secondary));
+  color: hsl(var(--muted-foreground));
+}
+.selection-property-head .visual-object-name { font-size: var(--fs-control); font-weight: 500; max-width: calc(100% - 36px); }
+.selection-property-scroll {
+  padding: 10px var(--sp-x);
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.selection-property-scroll:empty { display: none; }
+.selection-property-scroll :is(.editor-control, .editor-action, .color-picker-field) { height: var(--ctl-md); font-size: var(--fs-control); }
+.selection-property-scroll input.editor-control { font-size: var(--fs-input); }
+.selection-property-scroll .visual-size-fields { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.selection-property, .selection-property-scroll .visual-size-fields > .field-label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 50%);
+  align-items: center;
+  gap: var(--sp-col);
+  font-size: var(--fs-title);
+  font-weight: 400;
+  color: hsl(var(--foreground));
+}
+.selection-property + div:not(:empty) { margin-top: 6px; }
+.selection-property-scroll .rotation-control-row { align-items: center; }
+.selection-property-scroll .rotation-angle-field { grid-template-columns: auto minmax(0,1fr); align-items: center; }
+.selection-property-scroll .muted-note { margin: 6px 0 0; font-size: var(--fs-meta); color: hsl(var(--muted-foreground)); }
+.selection-property-scroll .room-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: 8px; }
+.selection-property-scroll .room-metrics > div { padding: 8px; }
+.selection-property-scroll .room-metrics dd { font-size: var(--fs-title); }
+.selection-options, .selection-actions { display: flex; align-items: center; gap: 3px; flex-wrap: wrap; }
+.selection-options:empty { display: none; }
+.selection-property-scroll > div:not(:empty) + .selection-options:not(:empty) {
+  margin-top: 8px;
+  border-top: 1px solid hsl(var(--border));
+  padding-top: 6px;
+}
+.selection-actions {
+  flex: none;
+  padding: 4px 10px;
+  border-block: 1px solid hsl(var(--border));
+}
+.selection-actions .visual-cost-trigger { margin-left: auto; }
+.selection-actions button[aria-label^="删除"] { color: hsl(var(--destructive)); }
 .visual-editor-drag-handle {
   cursor: grab;
   touch-action: none;
@@ -2346,7 +2410,8 @@
   color: hsl(var(--muted-foreground));
 }
 .visual-editor-drag-handle[data-dragging="true"] { cursor: grabbing; }
-.visual-selection-editor > .visual-editor-drag-handle { width: 26px; height: 30px; padding: 3px; }
+.selection-property-head .visual-editor-drag-handle { width: 28px; height: 28px; padding: 3px; }
+.selection-property-head .visual-editor-drag-handle svg { transform: rotate(90deg); }
 /* 门开向弹层：只有一两组短选项，比默认弹层更窄更紧，不占画布 */
 .door-orientation-popover { width: auto; min-width: 0; padding: 8px 10px; }
 .door-orientation-controls { display: grid; grid-template-columns: auto minmax(132px, 1fr); align-items: center; gap: 6px 10px; }
@@ -2395,10 +2460,8 @@
 .room-metrics dd small { margin-left: 3px; color: hsl(var(--muted-foreground)); font-size: var(--fs-hint); font-weight: 400; }
 .room-metrics > div:first-child { background: hsl(var(--accent)); }
 .room-metrics > div:first-child dd { color: hsl(var(--primary)); }
-.visual-selection-editor > button,
-.visual-selection-editor > .visual-size-trigger,
-.visual-selection-editor .editor-tooltip-trigger > button,
-.visual-selection-editor .editor-tooltip-trigger > .visual-size-trigger {
+.visual-selection-editor :is(.selection-options,.selection-actions) > button,
+.visual-selection-editor :is(.selection-options,.selection-actions) .editor-tooltip-trigger > button {
   display: flex;
   align-items: center;
   gap: 5px;
@@ -2412,7 +2475,7 @@
   padding: 0 8px;
   font-size: inherit;
 }
-.visual-selection-editor button:hover {
+.visual-selection-editor :is(.selection-options,.selection-actions) button:hover {
   background: hsl(var(--accent));
 }
 /* 颜色选择（全项目唯一一套，见 ColorPicker.tsx）：触发器只有一个色块，弹层 = 常用色 + 自定义取色。 */
@@ -3221,13 +3284,7 @@ button.room-cost-row:hover {
   font-size: 10px;
 }
 @media (max-width: 600px) {
-  .visual-selection-editor {
-    gap: 4px;
-    padding: 6px;
-    border-radius: 10px;
-    max-width: calc(100% - 20px);
-  }
-  .visual-selection-editor > button,
+  .visual-selection-editor :is(.selection-options,.selection-actions) > button,
   .visual-selection-editor .wall-options-trigger {
     min-height: 34px;
   }
@@ -3730,8 +3787,24 @@ button.room-cost-row:hover {
 .soon-item { color:hsl(var(--muted-foreground)); }
 .soon-badge { margin-left:auto; padding:1px 7px; border-radius:999px; font-size:10px; font-weight:600; letter-spacing:.2px; background:hsl(var(--accent)); color:hsl(var(--primary)); opacity:0; transition:opacity .15s ease; }
 .soon-item[data-highlighted] .soon-badge,.soon-item:focus-visible .soon-badge { opacity:1; }
+@media (min-width: 601px) and (max-width: 1100px) {
+  .project-menu-trigger { flex-shrink:1; min-width:70px; }
+  .main-toolbar .toolbar-scroll { flex:none; }
+}
+@media (min-width: 601px) and (max-width: 980px) {
+  .toolbar-right > .toolbar-chip > span, .toolbar-login > svg, .view-switch-suffix { display:none; }
+  .view-switch button { min-width:0; padding-inline:9px; }
+}
+@media (min-width: 601px) and (max-width: 740px) {
+  .main-toolbar, .toolbar-scroll { gap:5px; }
+  .main-toolbar .tool-button { padding-inline:6px; }
+  .danger-actions .tool-button > svg:first-child, .view-switch svg { display:none; }
+}
 @media (max-width: 600px) {
-  .project-menu-trigger { max-width:132px; gap:6px; padding:0 4px; margin-left:-4px; font-size:12px; }
+  /* 对话入口常驻后优先缩短项目名，避免只露出半个重做按钮。 */
+  .project-menu-trigger { flex:0 1 auto; min-width:32px; max-width:132px; gap:6px; padding:0 4px; margin-left:-4px; font-size:var(--fs-control); }
+  .main-toolbar > .toolbar-divider, .toolbar-scroll > .toolbar-divider { display:none; }
+  .main-toolbar .toolbar-scroll { flex:none; gap:4px; }
   .save-button { padding:0 10px; }
   .toolbar-right>.save-button { margin:0 2px; }
   /* 窄屏顶栏挤：登录按钮只留文字；保存去掉下拉箭头，按钮收紧到一屏内 */
@@ -3739,6 +3812,19 @@ button.room-cost-row:hover {
   .toolbar-login > svg { display:none; }
   .save-button .save-button-caret { display:none; }
   .toolbar-right { gap:4px; }
+}
+@media (max-width: 420px) {
+  .main-toolbar:has(.toolbar-login) .project-menu-trigger :is(.project-menu-title, svg:last-child) { display:none; }
+}
+@media (max-width: 375px) {
+  .main-toolbar .project-menu-trigger :is(.project-menu-title, svg:last-child) { display:none; }
+  .main-toolbar, .toolbar-right { gap:2px; }
+  .toolbar-right :is(.save-button, .toolbar-login) { padding-inline:8px; }
+}
+@media (max-width: 349px) {
+  /* 超窄游客工具条按组横滑，首屏精确露出 2D / 3D 组。 */
+  .main-toolbar:has(.toolbar-login) .toolbar-scroll { flex-basis:84px; scroll-snap-type:x mandatory; }
+  .toolbar-scroll > :is(.view-switch, .undo-actions) { scroll-snap-align:center; }
 }
 
 /* 工作台顶部提示条（游客改模版 / 内置模板只读预览共用 WorkbenchBanner）：放在工作台栅格之外，避免打乱 .workbench 的三行布局 */
@@ -3973,7 +4059,7 @@ button.room-cost-row:hover {
 }
 
 /* ── AI 布局 / AI 创建（UI_GUIDELINES：字号只用 --fs-*，颜色只用语义 token） ── */
-.visual-selection-editor > .visual-ai-trigger { position: relative; color: hsl(var(--primary)); }
+.visual-selection-editor .visual-ai-trigger { position: relative; color: hsl(var(--primary)); }
 .visual-ai-trigger[data-tone="running"] { color: hsl(var(--muted-foreground)); }
 .visual-ai-dot { position: absolute; top: 5px; right: 4px; width: 6px; height: 6px; border-radius: 50%; background: hsl(var(--primary)); box-shadow: 0 0 0 2px hsl(var(--card)); }
 .ai-dialog { --ai-dialog-width: 640px; --ai-dialog-inset: 24px; --ai-dialog-gap: 20px; width: min(var(--ai-dialog-width), calc(100vw - 24px)); max-width: min(var(--ai-dialog-width), calc(100vw - 24px)) !important; max-height: calc(100dvh - 24px); overflow-y: auto; overscroll-behavior: contain; gap: var(--ai-dialog-gap); padding: var(--ai-dialog-inset); }
@@ -4384,6 +4470,11 @@ svg.material-thumb { display: block; }
 
 /* 顶部「墙 ▾」下拉：与 .wall-options-item 同一套两行刻度（标题 12px、说明 10px、padding 9px）。 */
 .wall-tool-menu { width: 240px; max-width: calc(100vw - 24px); padding: 6px; }
+.wall-tool-menu, .scene-view-menu {
+  max-height: var(--radix-dropdown-menu-content-available-height);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
 .wall-tool-menu [role="menuitem"] { min-height: 48px; align-items: flex-start; gap: 10px; padding: 9px; border-radius: var(--ctl-radius-in); font-size: var(--fs-group); }
 .wall-tool-menu [role="menuitem"] > svg { flex: none; width: 16px; height: 16px; margin-top: 2px; stroke-width: 1.75; color: hsl(var(--muted-foreground)); }
 .wall-tool-menu [role="menuitem"][data-active] { background: hsl(var(--accent)); }
@@ -4421,6 +4512,8 @@ svg.material-thumb { display: block; }
 @media (max-width: 600px) {
   .overview-metrics { grid-template-columns:repeat(2, minmax(0, 1fr)); }
   .mode-hint-finish { min-height:34px; }
+}
+@media (max-width: 600px), (max-height: 460px) {
   /* 手机上竖条改成右下角横排、不可拖动（压掉拖动写入的内联位移），抬到左下角缩放条上方，两者不重叠 */
   .canvas-rail { top:auto; left:auto; right:12px; bottom:76px; flex-direction:row; transform:none !important; cursor:default; touch-action:auto; }
   /* 横排时只留图标：短名收进无障碍名称，按钮回到 38px 圆形，两组之间改成竖线 */
@@ -4431,6 +4524,9 @@ svg.material-thumb { display: block; }
   .canvas-rail-label { display:none; }
   /* 横排时收起 / 展开图标跟着转 90° */
   .canvas-rail-toggle > svg { transform:rotate(90deg); }
+}
+@media (min-width: 601px) and (max-height: 460px) {
+  .canvas-rail { bottom: 16px; }
 }
 
 /* ── 3D「视图」菜单：斜视 / 俯视 / 剖切 / 夜景平铺一级；开关项的勾挪到右侧，四行左缘对齐 ── */
@@ -4641,13 +4737,43 @@ svg.material-thumb { display: block; }
 }
 
 /* ── 左侧对话栏与评论（克洛弗 Agent） ───────────────────────────── */
-.workbench.has-clover { grid-template-columns: 340px minmax(0, 1fr); }
-.workbench.has-clover.has-side-panel { grid-template-columns: 340px minmax(0, 1fr) 340px; }
+.workbench.has-clover { grid-template-columns: clamp(340px, 26vw, 420px) minmax(0, 1fr); }
+.workbench.has-clover.has-side-panel { grid-template-columns: clamp(340px, 26vw, 420px) minmax(0, 1fr) 340px; }
+.workbench.has-clover > .main-toolbar { grid-column: 2 / -1; grid-row: 1; min-width: 0; }
 .workbench.has-clover > .stage { grid-column: 2; }
 .workbench.has-clover > .side-panel { grid-column: 3; }
+.clover-expand {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: var(--ctl-md);
+  height: var(--ctl-md);
+  color: hsl(var(--muted-foreground));
+  border-radius: var(--ctl-radius-in);
+}
+.clover-expand:hover { color: hsl(var(--foreground)); background: hsl(var(--secondary)); }
+.clover-expand svg:last-child { position: absolute; left: calc(50% - 2px); }
+.clover-head {
+  display: flex;
+  align-items: center;
+  flex: none;
+  height: var(--toolbar-h);
+  border-bottom: 1px solid hsl(var(--border));
+  padding: 0 var(--sp-row) 0 var(--sp-x);
+  gap: 4px;
+}
+.clover-head .project-menu-trigger {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: none;
+  margin-right: auto;
+  font-size: var(--fs-title);
+}
+@media (min-width: 1101px) { .main-toolbar > .project-menu-trigger { display: none; } }
 .clover-column {
   grid-column: 1;
-  grid-row: 2;
+  grid-row: 1 / -1;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -4656,50 +4782,17 @@ svg.material-thumb { display: block; }
   border-right: 1px solid hsl(var(--border));
   background: hsl(var(--card));
 }
-.clover-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex: none;
-  min-height: 44px;
-  padding: 8px var(--sp-x) 0;
-}
-.clover-head-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.clover-head-title strong { font-size: var(--fs-title); font-weight: 600; }
-.clover-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 22px;
-  padding: 0 8px;
-  border-radius: 999px;
-  background: hsl(var(--secondary));
-  color: hsl(var(--muted-foreground));
-  font-size: var(--fs-label);
-  white-space: nowrap;
-}
-.clover-status i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-.clover-status.is-online { color: hsl(142 60% 32%); background: hsl(142 60% 42% / 0.12); }
-.clover-status.is-authorizing, .clover-status.is-connecting, .clover-status.is-reconnecting { color: hsl(32 80% 36%); background: hsl(32 80% 45% / 0.14); }
-.clover-status.is-expired, .clover-status.is-unavailable { color: hsl(0 62% 45%); background: hsl(0 62% 50% / 0.1); }
 .clover-icon-button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex: none;
-  width: 28px;
-  height: 28px;
+  width: var(--ctl-sm);
+  height: var(--ctl-sm);
   border-radius: var(--ctl-radius-in);
   color: hsl(var(--muted-foreground));
 }
 .clover-icon-button:hover { background: hsl(var(--accent)); color: hsl(var(--foreground)); }
-.clover-messages { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(--sp-group) var(--sp-x); }
-.clover-empty { display: grid; justify-items: start; gap: 8px; color: hsl(var(--muted-foreground)); }
-.clover-empty > svg { color: hsl(var(--primary)); }
-.clover-empty-title { margin: 0; color: hsl(var(--foreground)); font-size: var(--fs-title); font-weight: 600; }
-.clover-empty-desc { margin: 0; font-size: var(--fs-control); line-height: 1.7; }
-.clover-note { margin: 0; font-size: var(--fs-meta); line-height: 1.6; color: hsl(var(--muted-foreground)); }
 .clover-link-button {
   display: inline-flex;
   align-items: center;
@@ -4711,18 +4804,6 @@ svg.material-thumb { display: block; }
 }
 .clover-link-button:hover:not(:disabled) { text-decoration: underline; }
 .clover-link-button:disabled { color: hsl(var(--muted-foreground)); cursor: not-allowed; }
-.clover-composer { flex: none; display: grid; gap: 8px; padding: 10px var(--sp-x) 12px; border-top: 1px solid hsl(var(--border)); }
-.clover-pending { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; max-height: 200px; overflow-y: auto; }
-.clover-pending-item {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 8px;
-  border: 1px solid hsl(var(--border));
-  border-radius: var(--ctl-radius);
-  background: hsl(var(--secondary) / 0.5);
-}
-.clover-pending-item.is-orphaned { border-style: dashed; }
 .clover-pin-number {
   display: inline-flex;
   align-items: center;
@@ -4738,72 +4819,6 @@ svg.material-thumb { display: block; }
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
-.clover-pending-body { flex: 1 1 auto; min-width: 0; display: grid; gap: 4px; }
-.clover-pending-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
-.clover-target-chip {
-  display: inline-flex;
-  align-items: center;
-  max-width: 100%;
-  height: 20px;
-  padding: 0 7px;
-  border-radius: var(--ctl-radius-in);
-  background: hsl(var(--accent));
-  color: hsl(var(--accent-foreground));
-  font-size: var(--fs-label);
-  font-weight: 500;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.clover-orphan-tag { font-size: var(--fs-hint); color: hsl(0 62% 45%); }
-.clover-pending-text { margin: 0; font-size: var(--fs-control); line-height: 1.55; overflow-wrap: anywhere; white-space: pre-wrap; }
-.clover-thumbs { display: flex; flex-wrap: wrap; gap: 6px; }
-.clover-thumb { width: 44px; height: 44px; border-radius: 6px; object-fit: cover; border: 1px solid hsl(var(--border)); background: hsl(var(--muted)); }
-.clover-thumb-wrap { position: relative; display: inline-flex; }
-.clover-thumb-remove {
-  position: absolute;
-  top: -5px;
-  right: -5px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: hsl(var(--foreground));
-  color: hsl(var(--background));
-}
-.clover-input-row { display: flex; align-items: center; gap: 8px; }
-.clover-input {
-  flex: 1 1 auto;
-  min-width: 0;
-  min-height: var(--ctl-lg);
-  display: flex;
-  align-items: center;
-  padding: 0 10px;
-  border: 1px solid hsl(var(--border));
-  border-radius: var(--ctl-radius);
-  background: hsl(var(--background));
-  color: hsl(var(--muted-foreground));
-  font-size: var(--fs-control);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.clover-send {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: var(--ctl-lg);
-  height: var(--ctl-lg);
-  border-radius: var(--ctl-radius);
-  background: hsl(var(--primary));
-  color: hsl(var(--primary-foreground));
-}
-.clover-send:disabled { opacity: 0.45; cursor: not-allowed; }
-.clover-send:not(:disabled):hover { filter: brightness(1.06); }
-.clover-composer-note { margin: 0; font-size: var(--fs-meta); line-height: 1.55; color: hsl(var(--muted-foreground)); }
 .clover-backdrop { display: none; }
 
 /* 画布上的评论图钉 */
@@ -4812,41 +4827,6 @@ svg.material-thumb { display: block; }
 .comment-pin.active circle { fill: hsl(var(--foreground)); }
 .comment-pin text { fill: hsl(var(--primary-foreground)); font-weight: 600; pointer-events: none; user-select: none; }
 
-/* 评论输入框（画布底部浮层） */
-.comment-composer {
-  position: absolute;
-  left: 50%;
-  bottom: 18px;
-  transform: translateX(-50%);
-  z-index: 12;
-  display: grid;
-  gap: 8px;
-  width: min(560px, calc(100% - 32px));
-  padding: 10px;
-  border: 1px solid hsl(var(--border));
-  border-radius: 12px;
-  background: hsl(var(--popover));
-  box-shadow: var(--shadow-panel);
-  color: hsl(var(--popover-foreground));
-}
-.comment-composer.is-dragging { border-color: hsl(var(--primary)); }
-.comment-composer-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.comment-composer-hint { flex: 1 1 auto; min-width: 0; font-size: var(--fs-meta); color: hsl(var(--muted-foreground)); }
-.comment-composer-text {
-  width: 100%;
-  min-height: 56px;
-  padding: 8px 10px;
-  border: 1px solid hsl(var(--border));
-  border-radius: var(--ctl-radius);
-  background: hsl(var(--background));
-  color: hsl(var(--foreground));
-  font-size: var(--fs-input);
-  line-height: 1.55;
-  resize: vertical;
-}
-.comment-composer-text:focus { outline: 2px solid hsl(var(--primary) / 0.35); outline-offset: 0; }
-.comment-composer-foot { display: flex; align-items: center; gap: 8px; }
-.comment-composer-tip { flex: 1 1 auto; min-width: 0; font-size: var(--fs-hint); color: hsl(var(--muted-foreground)); }
 .clover-ghost-button, .clover-primary-button {
   height: var(--ctl-md);
   padding: 0 12px;
@@ -4868,38 +4848,46 @@ svg.material-thumb { display: block; }
   display: flex;
   align-items: center;
   gap: 10px;
+  width: max-content;
   max-width: calc(100% - 32px);
   padding: 8px 12px;
   border: 1px solid hsl(var(--border));
-  border-radius: 999px;
   background: hsl(var(--popover));
   box-shadow: var(--shadow-panel);
   font-size: var(--fs-control);
   color: hsl(var(--popover-foreground));
-  white-space: nowrap;
+  border-radius: var(--ctl-radius);
 }
-.visual-comment-trigger { color: hsl(var(--primary)); }
+.comment-mode-hint .clover-link-button { flex: none; }
 
 @media (max-width: 1100px) {
   /* 窄屏：对话栏改为从左侧滑出的浮层，不挤占画布 */
   .workbench.has-clover,
   .workbench.has-clover.has-side-panel { grid-template-columns: minmax(0, 1fr); }
+  .workbench.has-clover > .main-toolbar { grid-column: 1; }
   .workbench.has-clover > .stage { grid-column: 1; }
   .workbench.has-clover > .side-panel { grid-column: 2; }
+  .workbench.has-clover .visual-selection-editor { visibility: hidden !important; pointer-events: none !important; }
   .clover-column {
+    grid-area: auto;
     position: absolute;
-    top: var(--toolbar-h);
+    top: 0;
     bottom: 0;
     left: 0;
-    width: min(340px, 88vw);
+    width: min(390px, 92vw);
     z-index: 22;
     box-shadow: var(--shadow-panel);
   }
   .clover-backdrop {
     display: block;
     position: absolute;
-    inset: var(--toolbar-h) 0 0;
+    inset: 0;
     background: hsl(var(--foreground) / 0.2);
     z-index: 15;
   }
+}
+@media (max-width: 600px) {
+  .comment-mode-hint { left: var(--sp-row); top: var(--sp-row); bottom: auto; transform: none; padding-block: 4px; }
+  .comment-mode-hint .clover-link-button { min-height: 34px; }
+  .stage:has(.visual-selection-editor[data-expanded]) :is(.canvas-rail, .canvas-zoom) { visibility: hidden; }
 }

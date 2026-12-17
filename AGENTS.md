@@ -51,7 +51,8 @@
 |---|---|---|
 | 右侧侧栏（家具库 / 方案与成本 / 户型 / 风格 / AI / 布局整理共用） | `features/editor`：`SidePanel`（`PanelKind`） | 轻量标题行（13px 常规灰字 + 关闭，无分割线）+ 滚动区，宽 340px；≤1100px 变抽屉。内容按 `docs/ui-guidelines.md` §10 的刻度写 |
 | 侧栏列表外壳（搜索 + 分类胶囊 + 标题 + 滚动区） | `components/panel`：`PanelList` | 家具库、风格面板共用 |
-| 画布竖条 | `features/editor`：`CanvasRail` + `rail-tools.tsx`（`PlanRailTools` / `SceneRailTools`） | 画布左上，内容随 2D / 3D 切换：2D 选择 / 墙 / 门 / 窗 / 更多 / 家具，3D 鸟瞰 / 漫游 / 斜视 / 俯视 / 剖切 / 风格；底部固定「户型设置」+ 收起；游客与登录一致；整条可拖动 |
+| 画布竖条 | `features/editor`：`CanvasRail` + `rail-tools.tsx`（`PlanRailTools` / `SceneRailTools`） | 默认在画布右侧居中，随右侧栏开合调整，菜单向左。2D 选择 / 墙体 / 门 / 窗，3D 选择 / 漫游 / 视图 / 风格；底部固定「户型设置」+ 收起；整条可拖动，手机右下横排 |
+| 选中对象与评论 | `features/editor`：`SelectionEditor`，工作台注入 `features/clover-agent` 的 `CommentComposer` | 选择即出现单行评论条，左侧调节图标展开当前对象的编辑能力，评论确认后进入左侧待发区；没有独立评论模式 |
 | 竖条里的一行 | `features/editor`：`RailButton` | 图标 + 文字，当前项主色底 |
 | 顶栏造价 | `features/costs`：`CostChip` | 直接显示全屋造价，点击打开「方案与成本」侧栏 |
 | 方案报告 | `features/report`：`ReportDialog`（外壳常驻，正文打开后懒加载） | 入口在顶栏「保存与导出」→「生成方案报告」：先预览，预览里下载 PDF（`loadReportExport()` 按需加载 pdf-lib）。规范见 `src/features/report/README.md` |
@@ -62,6 +63,7 @@
 | 成本合计 / 定价 | `features/costs`：`CostSummary` / `CostPricing` | 全屋与房间口径共用 |
 | 顶栏保存与导出 | `features/editor`：`ExportMenu`（`saveState`） | 登录后主按钮；游客为副按钮，右侧另有主按钮「登录」 |
 | AI 对话侧栏 | `features/ai-design`：`AiChatPanel`（lazy） | 复用 `AiComposer`；竖条入口暂时隐藏 |
+| 左侧设计对话与批量评论 | `features/clover-agent`：`CloverChatColumn`、`CommentComposer`（lazy）、`useCloverAgent` | 项目菜单下方为会话历史；对象评论与回复引文先加入待发区，再整批发送 |
 | 侧栏里的 2–4 个互斥选项 | `features/editor`：`PanelSegmented` | 与「2D 平面 / 3D 场景」同一外观 |
 | 单行分类胶囊（溢出渐隐、滚轮横滑） | `components/cms`：`CmsFilterBar` | 管理页与侧栏共用；侧栏传 `compact` 变紧凑 |
 | 管理页页头 / 搜索 / 骨架屏 / 读取失败 | `components/cms`：`CmsPageHeader`、`CmsSearchField`、`CmsFilterGroup`、`ManagementLoading`、`LoadError` | 四个管理页共用 |

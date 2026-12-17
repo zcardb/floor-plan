@@ -1,0 +1,39 @@
+import { describe, expect, it } from "vitest";
+import { applyEvent, initialChat, prependHistory } from "../model/chat";
+import { parseServerMessage, validContent } from "../model/protocol";
+
+describe("Clover stream", () => {
+  it("prepends older turns without reopening expired proposals or changing the live cursor", () => {
+    const chat = prependHistory({ ...initialChat, seq: 55, active: "now" }, [
+      { v: 1, type: "turn_started", turnId: "a", seq: 1 },
+      { v: 1, type: "proposal", turnId: "a", seq: 2, actionId: "a1", text: "修改", designRevision: 1, edits: [] },
+      { v: 1, type: "turn_finished", turnId: "a", seq: 3 },
+    ]);
+    expect(chat).toMatchObject({ seq: 55, active: "now", messages: [{ id: "a1", status: "cancelled" }] });
+  });
+  it("carries multiple quotes in one message, even without free text", () => {
+    const quotes = ["a", "b"].map(id => ({ id, messageId: id, text: "选中的回复", comment: "再解释一下" }));
+    const content = { text: "", images: [], comments: [], quotes };
+    expect(validContent(content)).toBe(true);
+    expect(validContent({ ...content, quotes: [...quotes, { text: "no id" }] })).toBe(false);
+    expect(validContent({ ...content, quotes: Array(11).fill(quotes[0]) })).toBe(false);
+    const event = parseServerMessage(JSON.stringify({ v: 1, type: "user_message", seq: 1, turnId: "c", ...content }));
+    expect(applyEvent(initialChat, event!).messages).toMatchObject([{ role: "user", quotes }]);
+  });
+  it("replays a turn once, merging deltas and settling pending tools on cancellation", () => {
+    const started = applyEvent(initialChat, { v: 1, seq: 1, turnId: "a", type: "turn_started" });
+    const delta = { v: 1, seq: 2, turnId: "a", type: "assistant_delta", delta: "客厅" } as const;
+    const text = applyEvent(started, delta);
+    expect(applyEvent(text, delta)).toBe(text);
+    const tool = applyEvent(text, { v: 1, seq: 3, turnId: "a", type: "tool_started", callId: "c", title: "检查", name: "read" });
+    const ended = applyEvent(tool, { v: 1, seq: 4, turnId: "a", type: "turn_cancelled" });
+    expect(ended.active).toBeNull();
+    expect(ended.messages.filter(m => m.status === "running")).toHaveLength(0);
+    expect(ended.messages[0].text).toBe("客厅");
+  });
+  it("does not accept untrusted URLs, malformed groups, or arbitrary changes", () => {
+    expect(validContent({ text: "1", comments: [], images: ["http://test"] })).toBe(false);
+    expect(validContent({ text: "1", images: [], comments: [{ id: "a", number: 1, target: { kind: "group" }, targetLabel: "a", text: "a", imageUrls: [] }] })).toBe(false);
+    expect(parseServerMessage(JSON.stringify({ v: 1, seq: 1, type: "proposal", actionId: "a", turnId: "b", designRevision: 0, edits: [{ kind: "delete" }] }))).toBeNull();
+  });
+});
