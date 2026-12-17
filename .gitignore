@@ -26,3 +26,8 @@ reports
 code_template.zip
 
 core
+worker/.wrangler/
+worker/.dev.vars*
+worker/.env*
+worker/worker-configuration.d.ts
+output/playwright/

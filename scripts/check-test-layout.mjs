@@ -13,7 +13,7 @@ function files(dir) {
 }
 const findings = [];
 let count = 0;
-for (const dir of ['src', 'scripts']) {
+for (const dir of ['src', 'scripts', 'worker/__tests__', 'supabase/__tests__']) {
   for (const file of files(path.join(root, dir))) {
     const relative = path.relative(root, file);
     if (!isTest(file)) continue;

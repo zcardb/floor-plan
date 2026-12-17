@@ -3,13 +3,17 @@
  * 这里只做类型定义与边界校验（不依赖第三方库），传输与重连由 hooks 负责。
  */
 
+import { parseDesignEdits, type DesignEdit } from "./design-edits";
+
 export const PROTOCOL_VERSION = 1 as const;
+export const CHAT_LIMITS = { maxTextLength: 8000, maxImages: 6, maxComments: 20, maxImageChars: 240000 } as const;
 
 export type CommentPayload = {
   id: string;
   number: number;
   /** 被评论部件的选择（furniture / room / wall / opening / separator / group）。 */
-  target: { kind: string; id?: string; ids?: string[] };
+  target: { kind: "furniture" | "room" | "wall" | "opening" | "separator"; id: string }
+    | { kind: "group"; ids: string[] };
   targetLabel: string;
   text: string;
   imageUrls: string[];
@@ -17,16 +21,23 @@ export type CommentPayload = {
   orphaned?: boolean;
 };
 
+export type Content = { text: string; comments: CommentPayload[]; images: string[] };
+
 export type ClientMessage =
-  | { v: typeof PROTOCOL_VERSION; type: "hello"; ticket: string; projectId: string; lastSeq: number }
-  | { v: typeof PROTOCOL_VERSION; type: "user_message"; clientId: string; text: string; comments: CommentPayload[]; designRevision: number }
-  | { v: typeof PROTOCOL_VERSION; type: "confirm_action"; actionId: string; approved: boolean }
+  | { v: 1; type: "hello"; projectId: string; lastSeq: number }
+  | { v: 1; type: "user_message"; clientId: string; text: string; comments: CommentPayload[]; images?: string[]; designRevision: number; snapshot?: unknown }
+  | { v: 1; type: "confirm_action"; actionId: string; approved: boolean; message: string }
   | { v: typeof PROTOCOL_VERSION; type: "resolve_comment"; commentId: string }
   | { v: typeof PROTOCOL_VERSION; type: "cancel"; turnId?: string };
 
 export type ToolStatus = "running" | "succeeded" | "failed";
 
 export type ServerMessage =
+  | { v: 1; type: "rejected"; turnId: string; message: string; seq: 0 }
+  | ({ v: 1; type: "user_message"; turnId: string; seq: number } & Content)
+  | { v: 1; type: "proposal"; turnId: string; actionId: string; designRevision: number; edits: DesignEdit[]; text: string; seq: number }
+  | { v: 1; type: "action_result"; actionId: string; approved: boolean; message: string; seq: number }
+  | { v: 1; type: "turn_cancelled"; turnId: string; seq: number }
   | { v: typeof PROTOCOL_VERSION; type: "ready"; sessionId: string; seq: number }
   | { v: typeof PROTOCOL_VERSION; type: "turn_started"; turnId: string; seq: number }
   | { v: typeof PROTOCOL_VERSION; type: "assistant_delta"; turnId: string; seq: number; delta: string }
@@ -41,6 +52,26 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 const isString = (value: unknown): value is string => typeof value === "string";
 const isFiniteNumber = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
+const id = (x: unknown) => isString(x) && x.length > 0 && x.length <= 100;
+const images = (x: unknown): x is string[] => Array.isArray(x) && x.length <= CHAT_LIMITS.maxImages &&
+  x.every(s => isString(s) && s.length <= CHAT_LIMITS.maxImageChars && /^data:image\/jpeg;base64,[a-zA-Z0-9+/]+=*$/.test(s));
+
+export function validContent(x: unknown): x is Content {
+  if (!isRecord(x) || !isString(x.text) || x.text.length > CHAT_LIMITS.maxTextLength ||
+    !images(x.images) || !Array.isArray(x.comments) || x.comments.length > CHAT_LIMITS.maxComments) return false;
+  let count = x.images.length;
+  for (const c of x.comments) {
+    if (!isRecord(c) || !id(c.id) || !isFiniteNumber(c.number) || !Number.isSafeInteger(c.number) || c.number < 1 ||
+      !isString(c.text) || c.text.length > 2000 || !isString(c.targetLabel) || c.targetLabel.length > 200 ||
+      !isRecord(c.target) || !images(c.imageUrls)) return false;
+    count += c.imageUrls.length;
+    const t = c.target;
+    if (t.kind === "group") {
+      if (!Array.isArray(t.ids) || !t.ids.length || t.ids.length > 200 || !t.ids.every(id)) return false;
+    } else if (!isString(t.kind) || !["furniture","room","wall","opening","separator"].includes(t.kind) || !id(t.id)) return false;
+  }
+  return count <= CHAT_LIMITS.maxImages && !!(x.text.trim() || count || x.comments.length);
+}
 
 /** 解析并校验来自服务端的消息；格式不符或版本不符返回 null（调用方忽略该帧）。 */
 export function parseServerMessage(raw: string): ServerMessage | null {
@@ -51,10 +82,28 @@ export function parseServerMessage(raw: string): ServerMessage | null {
     return null;
   }
   if (!isRecord(value) || value.v !== PROTOCOL_VERSION || !isString(value.type)) return null;
-  if (!isFiniteNumber(value.seq)) return null;
+  if (!isFiniteNumber(value.seq) || !Number.isSafeInteger(value.seq) || value.seq < 0) return null;
   const { type, seq } = value;
   const turn = () => isString(value.turnId);
   switch (type) {
+    case "rejected":
+      return seq === 0 && isString(value.turnId) && isString(value.message)
+        ? { v: 1, type, seq, turnId: value.turnId, message: value.message } : null;
+    case "user_message": {
+      const turnId = value.turnId;
+      return isString(turnId) && validContent(value)
+        ? { v: 1, type, seq, turnId, text: value.text, comments: value.comments, images: value.images } : null;
+    }
+    case "proposal": {
+      const edits = parseDesignEdits(value.edits);
+      return edits && isString(value.turnId) && isString(value.actionId) && isString(value.text) && isFiniteNumber(value.designRevision)
+        ? { v: 1, type, seq, turnId: value.turnId, actionId: value.actionId, edits, designRevision: value.designRevision, text: value.text } : null;
+    }
+    case "action_result":
+      return isString(value.actionId) && isString(value.message) && typeof value.approved === "boolean"
+        ? { v: 1, type, seq, actionId: value.actionId, approved: value.approved, message: value.message } : null;
+    case "turn_cancelled":
+      return isString(value.turnId) ? { v: 1, type, seq, turnId: value.turnId } : null;
     case "ready":
       return isString(value.sessionId) ? { v: PROTOCOL_VERSION, type, sessionId: value.sessionId, seq } : null;
     case "turn_started":

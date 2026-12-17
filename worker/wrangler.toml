@@ -1,0 +1,27 @@
+name = "clover-agent"
+main = "src/index.ts"
+compatibility_date = "2026-12-17"
+workers_dev = true
+preview_urls = false
+
+[vars]
+ENTER_AI_URL = "https://api.enter.pro/code/api/v1/ai/chat/completions"
+CLOVER_RELAY_URL = "https://spb-t4nw398n3f2e509p.supabase.opentrust.net/functions/v1/clover-agent-session/model"
+ENTER_PROJECT_ID = "eba6e37b0b3d4d608b63a3efedec61a3"
+ENTER_AI_MODEL = "alibaba/qwen-3.8-max"
+
+[[durable_objects.bindings]]
+name = "SESSIONS"
+class_name = "CloverSession"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["CloverSession"]
+
+[observability]
+enabled = true
+head_sampling_rate = 0.1
+
+[observability.traces]
+enabled = true
+head_sampling_rate = 0.01

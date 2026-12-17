@@ -11,7 +11,7 @@
     "check:architecture": "node scripts/check-architecture.mjs",
     "check:test-layout": "node scripts/check-test-layout.mjs",
     "lint": "eslint .",
-    "test": "vitest run src scripts",
+    "test": "vitest run src scripts supabase/__tests__ worker/__tests__",
     "preview": "vite preview",
     "pInstall": "pnpm install"
   },
