@@ -3195,6 +3195,80 @@ export type Database = {
       [_ in never]: never
     }
   }
+  interior_knowledge_private: {
+    Tables: {
+      entries: {
+        Row: {
+          body: string
+          created_at: string
+          enabled: boolean
+          id: string
+          kind: string
+          owner_id: string
+          revision: number
+          slot: number
+          tags: string[]
+          title: string
+          tokens: string[] | null
+          updated_at: string
+        }
+        Insert: {
+          body: string
+          created_at?: string
+          enabled?: boolean
+          id?: string
+          kind: string
+          owner_id?: string
+          revision?: number
+          slot: number
+          tags?: string[]
+          title: string
+          tokens?: string[] | null
+          updated_at?: string
+        }
+        Update: {
+          body?: string
+          created_at?: string
+          enabled?: boolean
+          id?: string
+          kind?: string
+          owner_id?: string
+          revision?: number
+          slot?: number
+          tags?: string[]
+          title?: string
+          tokens?: string[] | null
+          updated_at?: string
+        }
+        Relationships: []
+      }
+    }
+    Views: {
+      [_ in never]: never
+    }
+    Functions: {
+      account_id: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      item: {
+        Args: {
+          e: Database["interior_knowledge_private"]["Tables"]["entries"]["Row"]
+        }
+        Returns: Json
+      }
+      terms: {
+        Args: { labels?: string[]; source: string }
+        Returns: string[]
+      }
+    }
+    Enums: {
+      [_ in never]: never
+    }
+    CompositeTypes: {
+      [_ in never]: never
+    }
+  }
   net: {
     Tables: {
       _http_response: {
@@ -3972,6 +4046,35 @@ export type Database = {
           p_session_id?: string
           p_title?: string
         }
+        Returns: Json
+      }
+      interior_knowledge_delete: {
+        Args: { p_id: string; p_revision: number }
+        Returns: boolean
+      }
+      interior_knowledge_page: {
+        Args: {
+          p_kind?: string
+          p_page?: number
+          p_page_size?: number
+          p_query?: string
+        }
+        Returns: Json
+      }
+      interior_knowledge_save: {
+        Args: {
+          p_body: string
+          p_enabled?: boolean
+          p_id?: string
+          p_kind: string
+          p_revision?: number
+          p_tags?: string[]
+          p_title: string
+        }
+        Returns: Json
+      }
+      interior_knowledge_search: {
+        Args: { p_limit?: number; p_query: string }
         Returns: Json
       }
       interior_library_page: {
@@ -5223,6 +5326,9 @@ export const Constants = {
     Enums: {},
   },
   graphql_public: {
+    Enums: {},
+  },
+  interior_knowledge_private: {
     Enums: {},
   },
   net: {
