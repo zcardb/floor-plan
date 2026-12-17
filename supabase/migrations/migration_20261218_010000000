@@ -1,0 +1,220 @@
+-- 个人知识库：只向 Data API 暴露四个 invoker RPC，不改项目、会话或既有 RLS。
+create schema interior_knowledge_private;
+revoke all on schema interior_knowledge_private from public, anon;
+grant usage on schema interior_knowledge_private to authenticated;
+
+create function interior_knowledge_private.account_id() returns uuid
+language plpgsql stable security invoker set search_path = '' as $$
+declare
+  account uuid := auth.uid();
+begin
+  if account is null or coalesce((auth.jwt() ->> 'is_anonymous')::boolean, false) then
+    raise exception '请先登录后使用知识库' using errcode = '42501';
+  end if;
+  return account;
+end;
+$$;
+
+-- 词典不依赖扩展。英文按词，中文按相邻字符组成重叠双字，如「卫生间」→ 卫生 / 生间。
+create function interior_knowledge_private.terms(source text, labels text[] default '{}') returns text[]
+language sql immutable security invoker set search_path = '' as $$
+  with input as (
+    select lower((source || ' ' || array_to_string(labels, ' ')) collate "C") as words
+  ), pairs as (
+    select ch || lead(ch) over (order by pos) as pair
+    from input, unnest(string_to_array(words, null)) with ordinality as chars(ch, pos)
+  ), tokens as (
+    select left(h[1], 64) as term from input, regexp_matches(words, '([a-z0-9]+)', 'g') h
+    union all
+    select pair from pairs where pair collate "C" ~ '^[一-鿿]{2}$'
+  )
+  select coalesce(array_agg(distinct term), '{}'::text[]) from tokens;
+$$;
+
+create table interior_knowledge_private.entries (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  slot smallint not null check (slot between 1 and 200),
+  title text not null check (char_length(title) between 1 and 80 and title !~ '[[:cntrl:]]' and btrim(title) <> ''),
+  body text not null check (char_length(body) between 1 and 20000 and body ~ '[^[:space:]]'),
+  kind text not null check (kind in ('standard','pricing','preference','other')),
+  tags text[] not null default '{}' check (cardinality(tags) <= 10),
+  enabled boolean not null default true,
+  revision integer not null default 1 check (revision > 0),
+  created_at timestamptz not null default clock_timestamp(),
+  updated_at timestamptz not null default clock_timestamp(),
+  tokens text[] generated always as (interior_knowledge_private.terms(title || ' ' || body, tags)) stored,
+  unique (owner_id, slot)
+);
+create unique index interior_knowledge_title on interior_knowledge_private.entries (owner_id, lower(btrim(title)));
+create index interior_knowledge_updated on interior_knowledge_private.entries (owner_id, updated_at desc, id);
+create index interior_knowledge_terms on interior_knowledge_private.entries using gin (tokens) where enabled;
+
+alter table interior_knowledge_private.entries enable row level security;
+create policy knowledge_owner on interior_knowledge_private.entries for all to authenticated
+  using (owner_id = (select interior_knowledge_private.account_id()))
+  with check (owner_id = (select interior_knowledge_private.account_id()));
+revoke all on interior_knowledge_private.entries from public, anon, authenticated;
+grant select, insert (slot, title, body, kind, tags, enabled),
+  update (title, body, kind, tags, enabled, revision, updated_at), delete
+  on interior_knowledge_private.entries to authenticated;
+
+create function interior_knowledge_private.item(e interior_knowledge_private.entries) returns jsonb
+language sql stable security invoker set search_path = '' as $$
+  select jsonb_build_object('id', e.id, 'title', e.title, 'body', e.body, 'kind', e.kind,
+    'tags', e.tags, 'enabled', e.enabled, 'revision', e.revision,
+    'createdAt', e.created_at, 'updatedAt', e.updated_at);
+$$;
+revoke all on all functions in schema interior_knowledge_private from public, anon;
+grant execute on all functions in schema interior_knowledge_private to authenticated;
+
+create function public.interior_knowledge_save(
+  p_title text, p_body text, p_kind text, p_tags text[] default '{}', p_enabled boolean default true,
+  p_id uuid default null, p_revision integer default null
+) returns jsonb
+language plpgsql volatile security invoker set search_path = '' as $$
+declare
+  account uuid := interior_knowledge_private.account_id();
+  available integer;
+  clean_tags text[];
+  result jsonb;
+begin
+  p_title := btrim(p_title);
+  if p_title is null or char_length(p_title) not between 1 and 80 or p_title ~ '[[:cntrl:]]'
+    or p_body is null or char_length(p_body) not between 1 and 20000 or p_body !~ '[^[:space:]]'
+    or p_kind is null or p_kind not in ('standard','pricing','preference','other') or p_enabled is null
+    or p_tags is null or cardinality(p_tags) > 10 or array_ndims(p_tags) > 1
+    or exists (select 1 from unnest(p_tags) tag
+               where tag is null or char_length(btrim(tag)) not between 1 and 24 or tag ~ '[[:cntrl:]]')
+    or (p_id is null and p_revision is not null)
+    or (p_id is not null and coalesce(p_revision, 0) <= 0) then
+    raise exception '知识条目字段或版本不合法' using errcode = '22023';
+  end if;
+  select coalesce(array_agg(label order by pos), '{}'::text[]) into clean_tags
+  from (select distinct on (lower(btrim(tag))) btrim(tag) as label, pos
+        from unnest(p_tags) with ordinality as t(tag, pos)
+        order by lower(btrim(tag)), pos) u;
+
+  if p_id is null then
+    -- 同账号新建时串行分配空槽；唯一约束和范围约束保证并发下也不超出容量。
+    perform pg_advisory_xact_lock(hashtextextended('interior_knowledge:' || account::text, 0));
+    select i into available from generate_series(1, 200) i
+      where not exists (select 1 from interior_knowledge_private.entries e where e.owner_id = account and e.slot = i)
+      order by i limit 1;
+    if available is null then
+      raise exception '个人知识库最多 200 条' using errcode = '22023';
+    end if;
+    insert into interior_knowledge_private.entries as e (slot, title, body, kind, tags, enabled)
+      values (available, p_title, p_body, p_kind, clean_tags, p_enabled)
+      returning interior_knowledge_private.item(e) into result;
+  else
+    update interior_knowledge_private.entries e
+      set title = p_title, body = p_body, kind = p_kind, tags = clean_tags, enabled = p_enabled,
+          revision = revision + 1, updated_at = clock_timestamp()
+      where owner_id = account and id = p_id and revision = p_revision
+      returning interior_knowledge_private.item(e) into result;
+    if not found then raise exception '条目已变更或不存在，请刷新重试'; end if;
+  end if;
+  return result;
+end;
+$$;
+
+create function public.interior_knowledge_delete(p_id uuid, p_revision integer) returns boolean
+language plpgsql volatile security invoker set search_path = '' as $$
+declare
+  account uuid := interior_knowledge_private.account_id();
+begin
+  if p_id is null or coalesce(p_revision, 0) <= 0 then
+    raise exception '条目编号或版本不合法' using errcode = '22023';
+  end if;
+  delete from interior_knowledge_private.entries where owner_id = account and id = p_id and revision = p_revision;
+  if not found then raise exception '条目已变更或不存在，请刷新重试'; end if;
+  return true;
+end;
+$$;
+
+create function public.interior_knowledge_page(
+  p_page integer default 1, p_page_size integer default 20, p_query text default '', p_kind text default null
+) returns jsonb
+language plpgsql stable security invoker set search_path = '' as $$
+declare
+  account uuid := interior_knowledge_private.account_id();
+  page_no integer := greatest(coalesce(p_page, 1), 1);
+  page_size integer := least(greatest(coalesce(p_page_size, 20), 0), 100);
+  query_text text := lower(btrim(coalesce(p_query, '')));
+begin
+  if char_length(query_text) > 2000 or coalesce(p_kind, '') not in ('','all','standard','pricing','preference','other') then
+    raise exception '知识库搜索条件不合法' using errcode = '22023';
+  end if;
+  return (
+    with mine as (
+      select * from interior_knowledge_private.entries where owner_id = account
+    ), filtered as (
+      select id, updated_at from mine
+      where (coalesce(p_kind, '') in ('', 'all') or kind = p_kind)
+        and (query_text = '' or strpos(lower(title || ' ' || array_to_string(tags, ' ') || ' ' || body), query_text) > 0)
+    ), page as (
+      select * from filtered order by updated_at desc, id offset (page_no - 1)::bigint * page_size limit page_size
+    )
+    select jsonb_build_object(
+      'list', coalesce((select jsonb_agg(interior_knowledge_private.item(e) order by page.updated_at desc, page.id)
+        from page join interior_knowledge_private.entries e using (id)), '[]'::jsonb),
+      'pagination', jsonb_build_object('page', page_no, 'pageSize', page_size, 'total', (select count(*) from filtered)),
+      'counts', jsonb_build_object('all', count(*), 'enabled', count(*) filter (where enabled),
+        'standard', count(*) filter (where kind = 'standard'), 'pricing', count(*) filter (where kind = 'pricing'),
+        'preference', count(*) filter (where kind = 'preference'), 'other', count(*) filter (where kind = 'other'))
+    ) from mine
+  );
+end;
+$$;
+
+create function public.interior_knowledge_search(p_query text, p_limit integer default 6) returns jsonb
+language plpgsql stable security invoker set search_path = '' as $$
+declare
+  account uuid := interior_knowledge_private.account_id();
+  phrase text := lower(btrim(coalesce(p_query, '')));
+  keywords text[];
+begin
+  if char_length(phrase) > 2000 then raise exception '检索内容过长' using errcode = '22023'; end if;
+  keywords := interior_knowledge_private.terms(phrase);
+  if cardinality(keywords) = 0 then return '[]'::jsonb; end if;
+  return (
+    with matches as materialized (
+      select id, title, kind, tags, revision, updated_at, body,
+        array(select unnest(tokens) intersect select unnest(keywords)) as terms,
+        lower(title || ' ' || array_to_string(tags, ' ')) as heading
+      from interior_knowledge_private.entries
+      where owner_id = account and enabled and tokens && keywords
+    ), ranked as (
+      -- 片段覆盖相邻段开头 80 字；每条仅取一段，标题/标签和连续短语优先。
+      select m.*, s.snippet,
+        s.weight + (case when strpos(heading, phrase) > 0 then 30 else 0 end)
+        + 4 * (select count(*) from unnest(terms) t where strpos(heading, t) > 0) as score
+      from matches m cross join lateral (
+        select snippet, (case when strpos(lower(snippet), phrase) > 0 then 15 else 0 end)
+          + (select count(*) from unnest(terms) t where strpos(lower(snippet), t) > 0) as weight
+        from generate_series(1, char_length(m.body), 320) pos
+        cross join lateral (select substr(m.body, pos, 400) as snippet) piece
+        order by weight desc, pos limit 1
+      ) s
+    ), deduped as (
+      select distinct on (lower(btrim(snippet))) *
+      from ranked order by lower(btrim(snippet)), score desc, updated_at desc, id
+    ), best as (
+      select * from deduped order by score desc, updated_at desc, id
+      limit least(greatest(coalesce(p_limit, 6), 0), 12)
+    )
+    select coalesce(jsonb_agg(jsonb_build_object('id', id, 'title', title, 'kind', kind, 'tags', tags,
+      'revision', revision, 'snippet', snippet, 'score', score) order by score desc, updated_at desc, id), '[]'::jsonb)
+    from best
+  );
+end;
+$$;
+
+revoke all on function public.interior_knowledge_save(text, text, text, text[], boolean, uuid, integer),
+  public.interior_knowledge_delete(uuid, integer), public.interior_knowledge_page(integer, integer, text, text),
+  public.interior_knowledge_search(text, integer) from public, anon;
+grant execute on function public.interior_knowledge_save(text, text, text, text[], boolean, uuid, integer),
+  public.interior_knowledge_delete(uuid, integer), public.interior_knowledge_page(integer, integer, text, text),
+  public.interior_knowledge_search(text, integer) to authenticated;
+notify pgrst, 'reload schema';
