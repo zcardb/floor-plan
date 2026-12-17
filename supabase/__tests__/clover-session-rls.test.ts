@@ -37,7 +37,7 @@ it.runIf(process.env.CLOVER_TEST_POSTGRES === "1")("isolates Clover sessions by 
       insert into public.interior_design_projects (id, owner_id, name, state)
         values ('${project}', '${owner}', 'test', '{"furniture":[],"walls":[]}'),
                ('${otherProject}', '${owner}', 'other', '{"furniture":[],"walls":[]}');
-      \\i supabase/migrations/migration_20261217_130000000
+      \\i supabase/migrations/migration_20261217_132749_65a9fd02-7af9-4e5b-a73b-0041b9889b5d
     `);
     const asUser = (id: string, query: string) =>
       sql(`set role authenticated; set request.jwt.claim.sub = '${id}'; ${query}`);

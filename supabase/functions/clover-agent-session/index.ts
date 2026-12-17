@@ -43,12 +43,27 @@ async function issueTicket(secret: string, sub: string, projectId: string, sessi
   };
 }
 
-function modelInput(raw: string) {
+// 与 interior-ai-design 的协议、鉴权和路由保持一致，不允许调用者提供上游地址。
+type Protocol = "chat" | "anthropic" | "responses" | "gemini";
+const protocols = new Map<string, Protocol>([
+  ["alibaba/qwen-3.8-max", "chat"], ["moonshotai/kimi-k3", "chat"], ["minimax/minimax-m3", "chat"],
+  ["anthropic/claude-opus-5.5", "anthropic"], ["anthropic/claude-sonnet-5.5", "anthropic"],
+  ["openai/gpt-6.1-sol", "responses"], ["openai/gpt-6-astra", "responses"], ["openai/gpt-6-luna", "responses"],
+  ["google/gemini-3.8-flash", "gemini"],
+]);
+type Part = { type: "text"; text: string } | { type: "image_url"; image_url: { url: string } };
+type ModelInput = {
+  model: string; stream: true; max_tokens: number;
+  messages: { role: string; content: string | Part[] }[];
+  tools?: { type: "function"; function: { name: string; description?: string; parameters: object } }[];
+};
+
+function modelInput(raw: string): ModelInput | null {
   const { model, stream, max_tokens, messages, tools } = JSON.parse(raw) ?? {};
-  if (model !== "alibaba/qwen-3.8-max" || stream !== true ||
+  if (!protocols.has(model) || stream !== true ||
       !Number.isInteger(max_tokens) || max_tokens < 1 || max_tokens > 4096 ||
       !Array.isArray(messages) || !messages.length || messages.length > 32) return null;
-  const clean = [];
+  const clean: ModelInput["messages"] = [];
   for (const message of messages) {
     const { role, content } = message ?? {};
     if (!["system", "assistant", "user"].includes(role)) return null;
@@ -57,7 +72,7 @@ function modelInput(raw: string) {
       continue;
     }
     if (role !== "user" || !Array.isArray(content) || !content.length || content.length > 7) return null;
-    const parts = [];
+    const parts: Part[] = [];
     for (const part of content) {
       const url = part?.image_url?.url;
       if (part?.type === "text" && typeof part.text === "string") parts.push({ type: "text", text: part.text });
@@ -77,30 +92,146 @@ function modelInput(raw: string) {
   return { ...request, tools: [{ type: "function", function: { name, description, parameters } }] };
 }
 
+function upstreamBody(protocol: Protocol, input: ModelInput) {
+  if (protocol === "chat") return input;
+  const { model, messages, max_tokens } = input;
+  const fn = input.tools?.[0]?.function;
+  if (protocol === "responses") return {
+    model, stream: true, store: false, max_output_tokens: max_tokens,
+    tools: fn && [{ type: "function", ...fn, strict: false }],
+    input: messages.map(({ role, content }) => ({
+      role, content: typeof content === "string" ? content : content.map(part => part.type === "text"
+        ? { type: "input_text", text: part.text }
+        : { type: "input_image", image_url: part.image_url.url }),
+    })),
+  };
+  const system = messages.filter(m => m.role === "system").map(m => m.content).join("\n");
+  const turns = messages.filter(m => m.role !== "system");
+  const base64 = (url: string) => url.slice(url.indexOf(",") + 1);
+  if (protocol === "anthropic") return {
+    model, stream: true, system, max_tokens,
+    tools: fn && [{ name: fn.name, description: fn.description, input_schema: fn.parameters }],
+    messages: turns.map(({ role, content }) => ({
+      role, content: typeof content === "string" ? content : content.map(part => part.type === "text" ? part : {
+        type: "image", source: { type: "base64", media_type: "image/jpeg", data: base64(part.image_url.url) },
+      }),
+    })),
+  };
+  return {
+    systemInstruction: { parts: [{ text: system }] },
+    generationConfig: { maxOutputTokens: max_tokens },
+    tools: fn && [{ functionDeclarations: [fn] }],
+    contents: turns.map(({ role, content }) => ({
+      role: role === "assistant" ? "model" : "user",
+      parts: typeof content === "string" ? [{ text: content }] : content.map(part => part.type === "text"
+        ? { text: part.text }
+        : { inlineData: { mimeType: "image/jpeg", data: base64(part.image_url.url) } }),
+    })),
+  };
+}
+
 // 即使上游返回 200，仍可能在 SSE 中包含错误详情、诊断或思考过程。
-function modelStream(body: ReadableStream<Uint8Array>) {
+function modelStream(body: ReadableStream<Uint8Array>, protocol: Protocol, jsonResponse: boolean) {
   const failure = 'data: {"error":true}\n\n';
+  const done = "data: [DONE]\n\n";
   let tail = "";
+  let hasText = false, hasTool = false;
+  function convert(data: string) {
+    const value = JSON.parse(data);
+    let output = "";
+    let complete = jsonResponse;
+    const send = (delta: object) => { output += `data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`; };
+    const text = (content: unknown) => {
+      if (typeof content === "string" && content) {
+        hasText = true;
+        send({ content });
+      }
+    };
+    const tool = (name: unknown, args: unknown) => {
+      if (name && (name !== "propose_edits" || hasTool)) throw new Error("unexpected tool");
+      if (name) hasTool = true;
+      if (!hasTool || (args != null && typeof args !== "string")) throw new Error("invalid arguments");
+      send({ tool_calls: [{ index: 0, function: { name, arguments: args } }] });
+    };
+    for (const chunk of Array.isArray(value) ? value : [value]) {
+      if (chunk.error || chunk.type === "error") return failure;
+      if (protocol === "chat") {
+        const choice = chunk.choices?.[0];
+        if (!choice) continue;
+        if (choice.finish_reason && !["tool_calls", "stop"].includes(choice.finish_reason)) return failure;
+        const delta = choice.delta ?? choice.message ?? {};
+        if (Array.isArray(delta.content)) {
+          for (const part of delta.content) if (part.type === "text") text(part.text);
+        } else text(delta.content);
+        for (const call of delta.tool_calls ?? []) {
+          if (call.index || !call.function) return failure;
+          tool(call.function.name, call.function.arguments);
+        }
+        if (choice.finish_reason) complete = true;
+      } else if (protocol === "anthropic") {
+        const reason = chunk.delta?.stop_reason ?? chunk.stop_reason;
+        if (reason && !["end_turn", "stop_sequence", "tool_use"].includes(reason)) return failure;
+        const blocks = chunk.type === "content_block_start" ? [chunk.content_block] : chunk.content ?? [];
+        for (const block of blocks) {
+          if (block.type === "text") text(block.text);
+          if (block.type === "tool_use") tool(block.name, block.input && Object.keys(block.input).length
+            ? JSON.stringify(block.input) : "");
+        }
+        if (chunk.type === "content_block_delta") {
+          if (chunk.delta.type === "text_delta") text(chunk.delta.text);
+          if (chunk.delta.type === "input_json_delta") tool(undefined, chunk.delta.partial_json);
+        }
+        if (chunk.type === "message_stop") complete = true;
+      } else if (protocol === "responses") {
+        if (["response.failed", "response.incomplete", "response.cancelled"].includes(chunk.type)) return failure;
+        if (chunk.type === "response.output_text.delta") text(chunk.delta);
+        if (chunk.type === "response.output_item.added" && chunk.item.type === "function_call") {
+          tool(chunk.item.name, chunk.item.arguments);
+        }
+        if (chunk.type === "response.function_call_arguments.delta") tool(undefined, chunk.delta);
+        // completed 通常还包含全部已流出的正文与工具，不得重复追加。
+        if (chunk.type === "response.completed" || jsonResponse) {
+          const result = chunk.response ?? chunk;
+          if (result.error || (result.status && result.status !== "completed")) return failure;
+          const includeTools = !hasTool;
+          if (!hasText) text(result.output_text);
+          const includeText = !hasText;
+          for (const item of result.output ?? []) {
+            if (includeText && item.type === "message") {
+              for (const part of item.content ?? []) if (part.type === "output_text") text(part.text);
+            }
+            if (includeTools && item.type === "function_call") tool(item.name, item.arguments);
+          }
+          complete = true;
+        }
+      } else {
+        const candidate = chunk.candidates?.[0];
+        if (chunk.promptFeedback?.blockReason || (candidate?.finishReason && candidate.finishReason !== "STOP")) {
+          return failure;
+        }
+        for (const part of candidate?.content?.parts ?? []) {
+          if (part.thought) continue;
+          text(part.text);
+          if (part.functionCall) tool(part.functionCall.name, JSON.stringify(part.functionCall.args));
+        }
+        if (candidate?.finishReason === "STOP") complete = true;
+      }
+    }
+    return output + (complete ? done : "");
+  }
   function filter(line: string) {
-    if (!line.startsWith("data:")) return "";
-    const data = line.slice(5).trim();
-    if (data === "[DONE]") return "data: [DONE]\n\n";
+    if (!jsonResponse && !line.startsWith("data:")) return "";
+    const data = (jsonResponse ? line : line.slice(5)).trim();
+    if (data === "[DONE]") return done;
     try {
-      const chunk = JSON.parse(data);
-      if (chunk?.error || chunk?.type === "error") return failure;
-      const choice = chunk?.choices?.[0];
-      if (!choice) return "";
-      const delta = choice.delta ?? choice.message ?? {};
-      const { content, tool_calls } = delta;
-      const clean = { delta: { content, tool_calls }, finish_reason: choice.finish_reason };
-      return `data: ${JSON.stringify({ choices: [clean] })}\n\n`;
+      return convert(data);
     } catch {
       return failure;
     }
   }
   return body.pipeThrough(new TextDecoderStream()).pipeThrough(new TransformStream<string, string>({
     transform(chunk, controller) {
-      const lines = (tail + chunk).split("\n");
+      const lines = jsonResponse ? [tail + chunk] : (tail + chunk).split("\n");
       tail = lines.pop()!;
       if (tail.length > 2_000_000) {
         controller.enqueue(failure);
@@ -109,12 +240,45 @@ function modelStream(body: ReadableStream<Uint8Array>) {
       for (const line of lines) {
         const event = filter(line);
         if (event) controller.enqueue(event);
+        if (event === failure || event.endsWith(done)) return controller.terminate();
       }
     },
     flush(controller) {
       if (tail) controller.enqueue(filter(tail));
     },
   })).pipeThrough(new TextEncoderStream());
+}
+
+async function imageTask(input: { prompt?: unknown; taskId?: unknown }, sessionId: string) {
+  const token = Deno.env.get("AI_API_TOKEN_eba6e37b0b3d");
+  if (!token) return unavailable();
+  const base = "https://api.enter.pro/code/api/v1/ai";
+  const auth = { Authorization: `Bearer ${token}`, "X-Session-ID": sessionId, "X-Enter-Project-ID": "eba6e37b0b3d4d608b63a3efedec61a3" };
+  const { prompt, taskId } = input;
+  if (taskId !== undefined) {
+    if (typeof taskId !== "string" || !taskId || taskId.length > 250) return json(400, {});
+    const result = await fetch(base + "/tasks/" + encodeURIComponent(taskId), {
+      redirect: "manual", headers: auth, signal: AbortSignal.timeout(15000),
+    });
+    if (!result.ok) return unavailable();
+    const task = await result.json();
+    if (task.status === "failed") return unavailable();
+    if (task.status !== "succeed") return json(200, { pending: true });
+    const url = task.images?.[0]?.url;
+    return typeof url === "string" && new URL(url).protocol === "https:" ? json(200, { url }) : unavailable();
+  }
+  if (typeof prompt !== "string" || !prompt.trim() || prompt.length > 2000) return json(400, {});
+  const result = await fetch(base + "/images", {
+    method: "POST", redirect: "manual", signal: AbortSignal.timeout(30000),
+    headers: { ...auth, "Content-Type": "application/json", "X-Async": "true" },
+    body: JSON.stringify({
+      model: "doubao/seedream-5", type: "txt_2_img", prompt,
+      image_option: { ratio: "4:3", resolution: "2k", format: "webp" },
+    }),
+  });
+  if (!result.ok) return unavailable();
+  const task = await result.json();
+  return typeof task.task_id === "string" ? json(200, { taskId: task.task_id }) : unavailable();
 }
 
 async function relayModel(req: Request) {
@@ -146,23 +310,31 @@ async function relayModel(req: Request) {
   const key = await hmacKey(secret, "verify");
   if (!await crypto.subtle.verify("HMAC", key, mac, payload) || !fresh()) return denied();
 
+  const data = JSON.parse(raw);
+  if (data?.model === "doubao/seedream-5") return imageTask(data, sessionId);
   const input = modelInput(raw);
   if (!input) return json(400, { message: "模型请求无效" });
   const token = Deno.env.get("AI_API_TOKEN_eba6e37b0b3d");
   if (!token) return unavailable();
-  const result = await fetch("https://api.enter.pro/code/api/v1/ai/chat/completions", {
+  const protocol = protocols.get(input.model)!;
+  const endpoint = protocol === "gemini"
+    ? `https://api.enter.pro/code/api/ai/v1beta/models/${input.model}:streamGenerateContent`
+    : "https://api.enter.pro/code/api/v1/ai/" + { chat: "chat/completions", responses: "responses", anthropic: "messages" }[protocol];
+  const result = await fetch(endpoint, {
     method: "POST", redirect: "manual", signal: AbortSignal.any([req.signal, AbortSignal.timeout(90_000)]),
     headers: {
-      Authorization: `Bearer ${token}`, "Content-Type": "application/json",
+      ...(protocol === "gemini" ? { "x-goog-api-key": token } : { Authorization: `Bearer ${token}` }),
+      "Content-Type": "application/json",
       "X-Session-ID": sessionId, "X-Enter-Project-ID": "eba6e37b0b3d4d608b63a3efedec61a3",
     },
-    body: JSON.stringify(input),
+    body: JSON.stringify(upstreamBody(protocol, input)),
   });
-  if (!result.ok || !result.body || !result.headers.get("Content-Type")?.includes("text/event-stream")) {
+  const type = result.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase();
+  if (!result.ok || !result.body || (type !== "text/event-stream" && type !== "application/json")) {
     await result.body?.cancel();
     return json(502, { message: "模型服务暂不可用" });
   }
-  return new Response(modelStream(result.body), {
+  return new Response(modelStream(result.body, protocol, type === "application/json"), {
     headers: { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-store" },
   });
 }

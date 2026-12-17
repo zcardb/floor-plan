@@ -1,6 +1,6 @@
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { requestModel, type ModelEnv } from "../../worker/src/model";
+import { readReply, requestModel, type ModelEnv } from "../../worker/src/model";
 import { verifyTicket } from "../../worker/src/ticket";
 
 vi.mock("https://esm.sh/@supabase/supabase-js@2", () => import("@supabase/supabase-js"));
@@ -88,7 +88,8 @@ describe("Worker model relay", () => {
 
   it("rejects unsupported model calls and enforces actual byte count without a Content-Length header", async () => {
     for (const patch of [
-      { model: "other" }, { stream: false }, { max_tokens: 0 }, { max_tokens: 4097 }, { max_tokens: 1.1 },
+      { model: "other" }, { model: "google/gemini-3.8-flash-preview" }, { model: "moonshotai/kimi-k3-extra" },
+      { stream: false }, { max_tokens: 0 }, { max_tokens: 4097 }, { max_tokens: 1.1 },
       { messages: [] }, { tools: [{ type: "web_search" }] },
       { messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: "https://example.test" } }] }] },
     ]) expect((await handle(request(JSON.stringify({ ...payload, ...patch })))).status).toBe(400);
@@ -96,9 +97,109 @@ describe("Worker model relay", () => {
     expect(upstream).not.toHaveBeenCalled();
   });
 
-  it("only forwards allowlisted fields to Enter and streams model deltas without upstream diagnostics", async () => {
+  const chatModels = ["alibaba/qwen-3.8-max", "moonshotai/kimi-k3", "minimax/minimax-m3"];
+  it("only submits signed image prompts to the fixed endpoint and returns HTTPS results", async () => {
+    const model = "doubao/seedream-5";
+    const callImage = (input: object) => handle(request(JSON.stringify({ model, ...input })));
+    expect((await callImage({ prompt: " " })).status).toBe(400);
+    expect(upstream).not.toHaveBeenCalled();
+    upstream.mockResolvedValueOnce(Response.json({ task_id: "mock-task" }));
+    expect(await (await callImage({ prompt: "阅读角" })).json()).toEqual({ taskId: "mock-task" });
+    expect(upstream.mock.calls[0][0]).toBe("https://api.enter.pro/code/api/v1/ai/images");
+    upstream.mockResolvedValueOnce(Response.json({ status: "processing" }));
+    expect(await (await callImage({ taskId: "mock-task" })).json()).toEqual({ pending: true });
+    const url = "https://images.example.test/result.webp";
+    upstream.mockResolvedValueOnce(Response.json({ status: "succeed", images: [{ url }] }));
+    expect(await (await callImage({ taskId: "mock-task" })).json()).toEqual({ url });
+    expect(upstream.mock.calls[2][0]).toBe("https://api.enter.pro/code/api/v1/ai/tasks/mock-task");
+  });
+  const edits = [{ kind: "room", id: "r1", name: "阅读室" }];
+  const args = JSON.stringify({ edits });
+  const call = { type: "function_call", name: "propose_edits", arguments: args };
+  const messages = [{ role: "system", content: "设计助理" }, { role: "user", content: [
+    { type: "text", text: "改名" }, { type: "image_url", image_url: { url: "data:image/jpeg;base64,/9j/" } },
+  ] }];
+  const anthropic = ["anthropic/claude-opus-5.5", "anthropic/claude-sonnet-5.5"];
+  const responses = ["openai/gpt-6.1-sol", "openai/gpt-6-astra", "openai/gpt-6-luna"];
+  const gemini = "google/gemini-3.8-flash";
+  const rendered = async (model: string, events: unknown[]) => {
+    upstream.mockResolvedValueOnce(stream(events.map(event => "data: " + JSON.stringify(event) + "\n\n").join("")));
+    const res = await handle(request(JSON.stringify({ ...payload, model, messages })));
+    let reply = "";
+    expect(await readReply(res, text => { reply += text; })).toEqual(edits);
+    expect(reply).toBe("阅读室");
+    const [input, init] = upstream.mock.calls[0];
+    const sent = new Request(input, init);
+    return { sent, body: await sent.json() };
+  };
+  it.each(anthropic)("maps Claude Messages for %s, dropping thinking and streaming tool argument fragments", async model => {
+    const { sent, body } = await rendered(model, [
+      { type: "content_block_delta", delta: { type: "thinking_delta", thinking: "hidden" } },
+      { type: "content_block_delta", delta: { type: "text_delta", text: "阅读室" } },
+      { type: "content_block_start", content_block: { type: "tool_use", name: call.name, input: {} } },
+      { type: "content_block_delta", delta: { type: "input_json_delta", partial_json: args } },
+      { type: "message_stop" },
+    ]);
+    expect(sent.url).toBe("https://api.enter.pro/code/api/v1/ai/messages");
+    expect(body.system).toBe("设计助理");
+    expect(body.messages[0].content[1].source).toEqual({ type: "base64", media_type: "image/jpeg", data: "/9j/" });
+    expect(body.tools[0].input_schema).toEqual(payload.tools[0].function.parameters);
+  });
+  it.each(responses)("maps Responses API %s without duplicating finalized text or tools", async model => {
+    const { sent, body } = await rendered(model, [
+      { type: "response.reasoning_summary_text.delta", delta: "hidden" },
+      { type: "response.output_text.delta", delta: "阅读室" },
+      { type: "response.output_item.added", item: { ...call, arguments: "" } },
+      { type: "response.function_call_arguments.delta", delta: args },
+      { type: "response.output_item.done", item: call },
+      { type: "response.completed", response: { output: [call], output_text: "阅读室" } },
+    ]);
+    expect(sent.url).toBe("https://api.enter.pro/code/api/v1/ai/responses");
+    expect(body.input[1].content[1]).toEqual({ type: "input_image", image_url: "data:image/jpeg;base64,/9j/" });
+    expect(body.tools[0].name).toBe(call.name);
+    expect(body.store).toBe(false);
+  });
+  it("maps Gemini inline images, signed header, visible parts and calls", async () => {
+    const { sent, body } = await rendered(gemini, [
+      { candidates: [{ content: { parts: [{ thought: true, text: "hidden" }, { text: "阅读室" }] } }] },
+      { candidates: [{ content: { parts: [{ functionCall: { name: call.name, args: { edits } } }] }, finishReason: "STOP" }] },
+    ]);
+    expect(sent.url).toContain("v1beta/models/google/gemini-3.8-flash:streamGenerateContent");
+    expect(sent.headers.has("Authorization")).toBe(false);
+    expect(sent.headers.get("x-goog-api-key")).toBe(env.AI_API_TOKEN_eba6e37b0b3d);
+    expect(body.contents[0].parts[1]).toEqual({ inlineData: { mimeType: "image/jpeg", data: "/9j/" } });
+    expect(body.tools[0].functionDeclarations[0].name).toBe(call.name);
+  });
+  it("normalizes ordinary JSON on every route without leaking reasoning fields", async () => {
+    for (const [model, data] of [
+      [chatModels[0], { choices: [{ message: { content: "ok", reasoning_content: "hidden" } }] }],
+      [anthropic[0], { content: [{ type: "thinking", text: "hidden" }, { type: "text", text: "ok" }] }],
+      [responses[0], { output: [{ type: "message", content: [{ type: "output_text", text: "ok" }] }] }],
+      [gemini, [{ candidates: [{ content: { parts: [{ text: "ok" }] } }] }]],
+    ]) {
+      upstream.mockResolvedValueOnce(Response.json(data));
+      const res = await handle(request(JSON.stringify({ ...payload, model })));
+      let reply = "";
+      expect(await readReply(res, text => { reply += text; })).toBeNull();
+      expect(reply).toBe("ok");
+    }
+  });
+  it("rejects blocked or incomplete responses even after a partial reply", async () => {
+    for (const [model, event] of [
+      [anthropic[0], { type: "message_delta", delta: { stop_reason: "max_tokens" } }],
+      [responses[0], { type: "response.incomplete", response: { error: "private" } }],
+      [gemini, { candidates: [{ finishReason: "SAFETY" }] }],
+    ]) {
+      upstream.mockResolvedValueOnce(stream(`data: ${JSON.stringify(event)}\n\ndata: [DONE]\n\n`));
+      const result = await (await handle(request(JSON.stringify({ ...payload, model })))).text();
+      expect(result).toContain("error");
+      expect(result).not.toContain("private");
+    }
+  });
+  it.each(chatModels)("only forwards allowlisted fields for %s and streams deltas without diagnostics", async model => {
+    const inputBody = { ...payload, model };
     upstream.mockResolvedValueOnce(stream('data: {"choices":[{"delta":{"content":"阅读室"}}]}\n\ndata: [DONE]\n\n'));
-    const res = await handle(request(JSON.stringify({ ...payload, url: "https://example.test", n: 100 })));
+    const res = await handle(request(JSON.stringify({ ...inputBody, url: "https://example.test", n: 100 })));
     expect(res.status).toBe(200);
     expect(res.headers.get("X-Diagnostic")).toBeNull();
     expect(res.headers.get("Content-Type")).toContain("text/event-stream");
@@ -112,7 +213,7 @@ describe("Worker model relay", () => {
     expect(sent.headers.get("Authorization")).toBe("Bearer " + env.AI_API_TOKEN_eba6e37b0b3d);
     expect(sent.headers.get("X-Session-Id")).toBe(sessionId);
     expect(sent.headers.get("X-Clover-Signature")).toBeNull();
-    expect(await sent.json()).toEqual(payload);
+    expect(await sent.json()).toEqual(inputBody);
   });
 
   it("never returns upstream failure bodies including in-stream errors", async () => {

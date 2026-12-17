@@ -21,11 +21,13 @@ export type CommentPayload = {
   orphaned?: boolean;
 };
 
-export type Content = { text: string; comments: CommentPayload[]; images: string[] };
+export type ReplyQuote = { id: string; messageId: string; text: string; comment: string };
+export type Content = { text: string; comments: CommentPayload[]; images: string[]; quotes?: ReplyQuote[] };
 
 export type ClientMessage =
   | { v: 1; type: "hello"; projectId: string; lastSeq: number }
-  | { v: 1; type: "user_message"; clientId: string; text: string; comments: CommentPayload[]; images?: string[]; designRevision: number; snapshot?: unknown }
+  | { v: 1; type: "user_message"; clientId: string; text: string; comments: CommentPayload[]; images?: string[]; quotes?: ReplyQuote[]; designRevision: number; snapshot?: unknown; model?: string }
+  | { v: 1; type: "history"; before: number }
   | { v: 1; type: "confirm_action"; actionId: string; approved: boolean; message: string }
   | { v: typeof PROTOCOL_VERSION; type: "resolve_comment"; commentId: string }
   | { v: typeof PROTOCOL_VERSION; type: "cancel"; turnId?: string };
@@ -34,7 +36,9 @@ export type ToolStatus = "running" | "succeeded" | "failed";
 
 export type ServerMessage =
   | { v: 1; type: "rejected"; turnId: string; message: string; seq: 0 }
-  | ({ v: 1; type: "user_message"; turnId: string; seq: number } & Content)
+  | ({ v: 1; type: "user_message"; turnId: string; seq: number; model?: string } & Content)
+  | { v: 1; type: "history_end"; seq: 0; before: number }
+  | { v: 1; type: "generated_image"; turnId: string; seq: number; url: string }
   | { v: 1; type: "proposal"; turnId: string; actionId: string; designRevision: number; edits: DesignEdit[]; text: string; seq: number }
   | { v: 1; type: "action_result"; actionId: string; approved: boolean; message: string; seq: number }
   | { v: 1; type: "turn_cancelled"; turnId: string; seq: number }
@@ -59,6 +63,10 @@ const images = (x: unknown): x is string[] => Array.isArray(x) && x.length <= CH
 export function validContent(x: unknown): x is Content {
   if (!isRecord(x) || !isString(x.text) || x.text.length > CHAT_LIMITS.maxTextLength ||
     !images(x.images) || !Array.isArray(x.comments) || x.comments.length > CHAT_LIMITS.maxComments) return false;
+  const quotes = x.quotes ?? [];
+  if (!Array.isArray(quotes) || quotes.length > 10 || !quotes.every(q =>
+    isRecord(q) && id(q.id) && id(q.messageId) && isString(q.text) && q.text.trim() && q.text.length <= 2000 &&
+    isString(q.comment) && q.comment.length <= 1000)) return false;
   let count = x.images.length;
   for (const c of x.comments) {
     if (!isRecord(c) || !id(c.id) || !isFiniteNumber(c.number) || !Number.isSafeInteger(c.number) || c.number < 1 ||
@@ -70,7 +78,7 @@ export function validContent(x: unknown): x is Content {
       if (!Array.isArray(t.ids) || !t.ids.length || t.ids.length > 200 || !t.ids.every(id)) return false;
     } else if (!isString(t.kind) || !["furniture","room","wall","opening","separator"].includes(t.kind) || !id(t.id)) return false;
   }
-  return count <= CHAT_LIMITS.maxImages && !!(x.text.trim() || count || x.comments.length);
+  return count <= CHAT_LIMITS.maxImages && !!(x.text.trim() || count || x.comments.length || quotes.length);
 }
 
 /** 解析并校验来自服务端的消息；格式不符或版本不符返回 null（调用方忽略该帧）。 */
@@ -86,13 +94,20 @@ export function parseServerMessage(raw: string): ServerMessage | null {
   const { type, seq } = value;
   const turn = () => isString(value.turnId);
   switch (type) {
+    case "generated_image":
+      return isString(value.turnId) && isString(value.url) && /^https:\/\//i.test(value.url)
+        ? { v: 1, type, seq, turnId: value.turnId, url: value.url } : null;
+    case "history_end":
+      return seq === 0 && isFiniteNumber(value.before) && Number.isSafeInteger(value.before) && value.before >= 0
+        ? { v: 1, type, seq, before: value.before } : null;
     case "rejected":
       return seq === 0 && isString(value.turnId) && isString(value.message)
         ? { v: 1, type, seq, turnId: value.turnId, message: value.message } : null;
     case "user_message": {
       const turnId = value.turnId;
+      const model = isString(value.model) ? value.model : undefined;
       return isString(turnId) && validContent(value)
-        ? { v: 1, type, seq, turnId, text: value.text, comments: value.comments, images: value.images } : null;
+        ? { v: 1, type, seq, turnId, model, text: value.text, comments: value.comments, images: value.images, quotes: value.quotes } : null;
     }
     case "proposal": {
       const edits = parseDesignEdits(value.edits);
