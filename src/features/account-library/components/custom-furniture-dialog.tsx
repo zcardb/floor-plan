@@ -10,15 +10,14 @@ import { Tabs,TabsContent,TabsList,TabsTrigger } from '@/components/ui/tabs';
 import { categories } from '@/lib/floor-plan/catalog';
 import { newFurnitureCategory } from '../model/new-furniture-category';
 import { uid,type CustomFloor,type CustomOpening,type CustomWall,type LibraryItem } from '@/lib/floor-plan/types';
-import { FLOOR_CATEGORY,customFloorMaterial,floorPatterns } from '@/lib/floor-plan/floor-materials';
+import { FLOOR_CATEGORY,floorPatterns } from '@/lib/floor-plan/floor-materials';
 import { useAccountLibrary } from '../hooks/use-account-library';
 import { accountMaterialSaves, saveAccountFurniture } from '../api/account-writes';
 import { HARD_CATEGORIES,OPENING_CATEGORY,openingKindLabel,surfaceCategory,surfaceKindOfCategory,type SurfaceKind } from '@/lib/floor-plan/hard-materials';
 import { CustomColorMaterialForm } from './custom-color-material-form';
 import { CustomOpeningForm } from './custom-opening-form';
-import { AccountMaterialList } from './account-material-list';
+import { AccountMaterialList, type MaterialGroup } from './account-material-list';
 import { CustomFloorForm } from './custom-floor-form';
-import { FloorSwatch } from '@/components/material-swatch/floor-swatch';
 import { useFurnitureImage } from '@/features/ai-design';
 import { FurnitureShape } from '@/components/furniture-shape/furniture-shape';
 import { needsParameterOnly } from '@/lib/floor-plan/furniture-appearance';
@@ -35,7 +34,7 @@ export function CustomFurnitureDialog({open,onOpenChange,loggedIn,login,onCreate
   const epoch=useRef(0),lock=useRef(false),id=useRef(uid()),pendingRef=useRef<LibraryItem|null>(null),latest=useRef({open,ownerKey}); latest.current={open,ownerKey};
   useEffect(()=>{const generation=epoch;epoch.current++;lock.current=false;pendingRef.current=null;setPending(null);setSaving(false);setError('');cancel();reset();id.current=uid();return()=>{generation.current++;};},[open,ownerKey,cancel,reset]);
   const loadAccount=accountLib.load,cat=accountLib.furniture,floors=accountLib.floors,walls=accountLib.walls,openings=accountLib.openings,roofs=accountLib.roofs,ceilings=accountLib.ceilings,hasFloors=!!onCreateFloor,hasWalls=!!onCreateWall,hasOpenings=!!onCreateOpening,hasRoofs=!!onCreateRoof,hasCeilings=!!onCreateCeiling;
-  useEffect(()=>{if(open&&!accountOnly&&tab==='account')void loadAccount();},[open,accountOnly,tab,loadAccount]);
+  useEffect(()=>{if(open&&!accountOnly&&tab==='account')void loadAccount();},[open,ownerKey,accountOnly,tab,loadAccount]);
   const category=draft.category,patch=(next:Partial<FurnitureDraft>)=>setDraft(current=>({...current,...next})),setCategory=(value:string)=>patch({category:value});
   const parametersRequired=needsParameterOnly(previewFurnitureDraft(draft));
   const finish=async(item:LibraryItem,run:number)=>{
@@ -79,12 +78,43 @@ export function CustomFurnitureDialog({open,onOpenChange,loggedIn,login,onCreate
     if(accountOnly)notify.success('已保存到账号门窗库「'+opening.name+'」');
   };
   const pickMaterial=(add:()=>void)=>{if(!loggedIn)return;add();onOpenChange(false);};
+  const groups: MaterialGroup[] = [];
+  if (open && !accountOnly && tab === 'account') {
+    if (onCreateFloor) groups.push({
+      title: '账号地面',
+      items: floors.map(f => ({
+        key: f.key, name: f.name, floor: f, pick: () => pickMaterial(() => onCreateFloor(f)),
+        meta: `${floorPatterns.find(p => p.value === f.pattern)?.label} · ${f.price === null ? '未定价' : `¥${f.price}/m²`}`,
+      })),
+    });
+    for (const kind of ['wall', 'roof', 'ceiling'] as const) {
+      const { items, create } = surfaceStores[kind];
+      if (create) groups.push({
+        title: '账号' + surfaceCategory(kind),
+        items: items.map(w => ({
+          key: w.key, name: w.name, color: w.color, pick: () => pickMaterial(() => create(w)),
+          meta: w.price === null ? '未定价' : `¥${w.price}/m²`,
+        })),
+      });
+    }
+    if (onCreateOpening) groups.push({
+      title: '账号门窗',
+      items: openings.map(o => ({
+        key: o.key, name: o.name, kind: o.kind, pick: () => pickMaterial(() => onCreateOpening(o)),
+        meta: `${openingKindLabel(o.kind)} · ${o.price === null ? '未定价' : `¥${o.price}/m²`}`,
+      })),
+    });
+    groups.push({
+      title: '账号家具',
+      items: cat.map(i => ({
+        key: i.catalogId ?? i.name, name: i.name, furniture: i, pick: () => pickMaterial(() => onImport(i)),
+        meta: `${i.category} · ${i.price == null ? '未定价' : `¥${i.price}`}`,
+      })),
+    });
+  }
   const accountPanel=<>
-    {onCreateFloor&&floors.length>0&&<><p className="muted-note">{floors.length} 款 · 账号地面</p><div className="account-floor-list">{floors.map(f=><button key={f.key} type="button" onClick={()=>{if(!loggedIn)return;onCreateFloor(f);onOpenChange(false);}}><FloorSwatch material={customFloorMaterial(f)}/><span>{f.name}<small>{floorPatterns.find(p=>p.value===f.pattern)?.label} · {f.price===null?'未定价':`¥${f.price}/m²`}</small></span><Plus size={14}/></button>)}</div></>}
-    {(['wall','roof','ceiling'] as const).map(kind=>{const store=surfaceStores[kind],create=store.create;return create&&<AccountMaterialList key={kind} title={'账号'+surfaceCategory(kind)} items={store.items.map(w=>({key:w.key,name:w.name,color:w.color,meta:w.price===null?'未定价':`¥${w.price}/m²`,pick:()=>pickMaterial(()=>create(w))}))}/>;})}
-    {onCreateOpening&&<AccountMaterialList title="账号门窗" items={openings.map(o=>({key:o.key,name:o.name,kind:o.kind,meta:`${openingKindLabel(o.kind)} · ${o.price===null?'未定价':`¥${o.price}/m²`}`,pick:()=>pickMaterial(()=>onCreateOpening(o))}))}/>}
     {accountLib.error&&<LoadError title="账号库读取失败" message={accountLib.error} retrying={accountLib.loading} onRetry={()=>void loadAccount()}/>}
-    <div className="account-furniture-list">{cat.map(i=><button key={i.catalogId} onClick={()=>{if(!loggedIn)return;onImport(i);onOpenChange(false);}}>{i.imageUrl?<img src={i.imageUrl} crossOrigin="anonymous" alt={i.name}/>:<svg viewBox={`${-i.w/2-100} ${-i.d/2-100} ${i.w+200} ${i.d+200}`}><FurnitureShape f={i}/></svg>}<span>{i.name}<small>{i.category} · {i.price===null?'未定价':`¥${i.price}`}</small></span><Plus size={14}/></button>)}</div>
+    <AccountMaterialList key={ownerKey} groups={groups} />
     {!accountLib.loading&&!accountLib.error&&!cat.length&&<p>账号库暂无家具。</p>}
   </>;
   const hardAvailable:Record<string,boolean>={[FLOOR_CATEGORY]:hasFloors,[surfaceCategory('wall')]:hasWalls,[OPENING_CATEGORY]:hasOpenings,[surfaceCategory('roof')]:hasRoofs,[surfaceCategory('ceiling')]:hasCeilings};

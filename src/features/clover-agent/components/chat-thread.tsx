@@ -6,6 +6,11 @@ import {
 } from "lucide-react";
 import { AiIcon } from "@/components/ai-icon/ai-icon";
 import { ErrorBoundary } from "@/components/error-boundary/error-boundary";
+import { useCostDesign } from "@/contexts/account-costs/cost-defaults-context";
+import { costBreakdown } from "@/lib/floor-plan/cost-breakdown";
+import { layoutIssues } from "@/lib/floor-plan/layout-rules";
+import { yuanPrecise } from "@/lib/floor-plan/money";
+import type { Design } from "@/lib/floor-plan/types";
 import { notify } from "@/lib/notify";
 import type { CloverAgent } from "../hooks/use-clover-agent";
 import type { ChatMessage } from "../model/chat";
@@ -93,17 +98,47 @@ function SentComment({ comment, agent, onLocate }: Context & { comment: CommentP
   );
 }
 
+const ProposalImpact = memo(function ProposalImpact({ before, after }: { before: Design; after: Design }) {
+  const original = costBreakdown(useCostDesign(before));
+  const proposed = costBreakdown(useCostDesign(after));
+  const delta = Math.round((proposed.total - original.total) * 100) / 100;
+  return (
+    <dl className="clover-impact">
+      <dt>家具件数</dt><dd>{before.furniture.length} → {after.furniture.length}</dd>
+      <dt>布局问题</dt><dd>{layoutIssues(before).issues.length} → {layoutIssues(after).issues.length}</dd>
+      <dt>已定价小计</dt><dd>{yuanPrecise(proposed.total)}（{delta ? (delta > 0 ? "+" : "−") + yuanPrecise(Math.abs(delta)) : "不变"}）</dd>
+      {!!(original.unpriced || proposed.unpriced) && <><dt>未定价项</dt><dd>{original.unpriced} → {proposed.unpriced}</dd></>}
+    </dl>
+  );
+});
+
 function Proposal({ message, agent }: { message: ChatMessage; agent: CloverAgent }) {
   const { id, title, status, text } = message;
+  const review = agent.review?.actionId === id ? agent.review : null;
+  const lines = text.split("\n");
+  const locatable = review?.focus && review.targets.length === lines.length;
   const done = status === "succeeded" ? "已应用" : status === "failed" ? "未能应用" : "未应用";
   return (
     <div className="clover-proposal" data-status={status}>
       <strong><PencilRuler size={15} />{title || "方案修改"}</strong>
-      <p>{text}</p>
+      {locatable ? <div className="clover-change-list">
+        {lines.map((line, index) => <button type="button" key={index} onClick={() => review.focus?.(index)}
+          aria-label={"定位修改：" + line}>
+          {line}<MapPin size={13} aria-hidden="true" />
+        </button>)}
+      </div> : <p>{text}</p>}
+      {review?.after && <ProposalImpact before={review.before} after={review.after} />}
+      {review?.failure && <p className="clover-problem" role="alert">{review.failure}</p>}
+      {!!review?.removals && <p className="clover-problem">包含删除 {review.removals} 件家具</p>}
       {status === "running" ? (
         <div className="clover-decision">
+          {review?.after && <button type="button" className="clover-ghost-button"
+            onClick={() => review.setMode(review.mode === "after" ? "before" : "after")}>
+            {review.mode === "after" ? "看原方案" : "预览修改"}
+          </button>}
           <button type="button" className="clover-ghost-button" disabled={agent.connection !== "online"} onClick={() => agent.confirm(id, false)}>拒绝</button>
-          <button type="button" className="clover-primary-button" disabled={agent.connection !== "online"} onClick={() => agent.confirm(id, true)}>应用修改</button>
+          <button type="button" className="clover-primary-button" disabled={!!review?.failure || agent.connection !== "online"}
+            onClick={() => agent.confirm(id, true)}>{review?.removals ? "确认删除并应用" : "应用修改"}</button>
         </div>
       ) : <span>{done}</span>}
     </div>

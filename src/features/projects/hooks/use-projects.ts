@@ -4,7 +4,6 @@ import { supabase } from "@/lib/backend/supabase";
 import type { Json } from "@/lib/backend";
 import { notify } from "@/lib/notify";
 import { onPageHide } from "@/lib/platform";
-import { useConfirm } from "@/components/ui/confirm-dialog";
 import { trackGuestSavedToCloud, trackProjectDeleted } from "@/lib/analytics/events";
 import { validateDesign } from "@/lib/floor-plan/validation";
 import { nextGuestEditCount } from "../model/template-state";
@@ -57,7 +56,6 @@ export interface ProjectSummary {
   thumbnail?: ThumbnailDesign | null;
 }
 export function useProjects() {
-  const confirm = useConfirm();
   const [guests, setGuests] = useState(readGuests),
     [session, setSession] = useState<Session | null>(null),
     [active, setActive] = useState<Project | null>(() => readGuestDefault()),
@@ -73,6 +71,7 @@ export function useProjects() {
     guestsRef = useRef(guests),
     epoch = useRef(0),
     dirty = useRef(false),
+    conflicted = useRef(false),
     timer = useRef<ReturnType<typeof setTimeout> | null>(null),
     saving = useRef<Promise<boolean> | null>(null),
     editVersion = useRef(0),
@@ -102,6 +101,7 @@ export function useProjects() {
         epoch.current++;
         if (timer.current) clearTimeout(timer.current);
         dirty.current = false;
+        conflicted.current = false;
         setLoading(false);
         const guest = readGuestDefault(); activeRef.current = guest; setActive(guest);
         setStatus(STATUS.local);
@@ -147,10 +147,20 @@ export function useProjects() {
     const p = activeRef.current;
     if (!p || p.builtin || isBuiltinId(p.id)) return true;
     if (!p.cloud) {
-      if (!sessionRef.current) { const result = writeGuestDefault(p); if (!result.ok) { setStatus(STATUS.localFailed); notify.fail('本机保存失败，请下载备份'); } return result.ok; }
-      return persist(guestsRef.current);
+      if (!sessionRef.current) {
+        const result = writeGuestDefault(p);
+        setStatus(result.ok ? STATUS.local : STATUS.localFailed);
+        if (!result.ok) notify.fail('本机保存失败，请下载备份');
+        return result.ok;
+      }
+      // 本机写入失败时 guestsRef 仍是上一版，重试必须带上当前编辑。
+      return persist(guestsRef.current.map(item => item.id === p.id ? p : item));
     }
     if (!dirty.current) return true;
+    if (conflicted.current) {
+      notify.fail("版本冲突，请在「保存」中另存为新项目");
+      return false;
+    }
     const s = sessionRef.current;
     if (!s) return false;
     const generation = epoch.current,
@@ -173,6 +183,7 @@ export function useProjects() {
         .maybeSingle());
       if (generation !== epoch.current) return false;
       if (error || !data) {
+        conflicted.current = !error;
         setStatus(error ? STATUS.cloudFailed : STATUS.conflict);
         if (error) notify.error("云端保存失败，请检查网络后重试", error);
         else notify.fail("项目已在其它窗口修改，请另存新项目以保留当前设计");
@@ -195,9 +206,8 @@ export function useProjects() {
     saving.current = work;
     const success = await work;
     saving.current = null;
-    if (success && dirty.current) {
-      timer.current = setTimeout(() => void save(), 500);
-    }
+    // 切换项目也等待 save 返回；不能在仍有下一版待写入时先返回成功。
+    if (success && dirty.current) return save();
     return success;
   }, [persist]);
   // 微信 / Safari 切走后页面可能直接被系统回收：有排队中的云端保存就立刻执行，不再等防抖。
@@ -220,6 +230,7 @@ export function useProjects() {
       editVersion.current++;
       if (p.cloud) {
         dirty.current = true;
+        if (conflicted.current) return;
         setStatus(STATUS.dirty);
         if (timer.current) clearTimeout(timer.current);
         timer.current = setTimeout(() => void save(), 1000);
@@ -246,6 +257,7 @@ export function useProjects() {
       }
       if (!sessionRef.current) return false;
       const generation = ++epoch.current;
+      const version = editVersion.current;
       if (timer.current) clearTimeout(timer.current);
       dirty.current = false;
       if (!p.cloud) {
@@ -266,6 +278,10 @@ export function useProjects() {
         .maybeSingle());
       if (generation !== epoch.current) return false;
       setLoading(false);
+      if (version !== editVersion.current) {
+        notify.fail("切换期间新增了编辑，请保存后重新打开");
+        return false;
+      }
       if (error || !data) {
         notify.error("项目加载失败", error ?? "项目不存在或无访问权限");
         return false;
@@ -298,25 +314,12 @@ export function useProjects() {
   );
   /** 当前项目的即时值：异步操作刚完成、界面还没重新渲染时也能读到最新结果。 */
   const current = useCallback(() => activeRef.current, []);
-  const create = useCallback(
-    async (p: Project, toCloud = false) => {
+  /** 只插入新 ID；调用方先保存当前项目，或明确选择“另存”来保留冲突稿。 */
+  const insertProject = useCallback(
+    async (p: Project, toCloud: boolean) => {
       if (!sessionRef.current) return false;
-      const saved = await save();
-      if (!saved) {
-        const keep =
-          dirty.current &&
-          (await confirm({
-            title: "云端保存失败",
-            description: "当前设计未能保存到云端，将其另存为新项目以保留更改？",
-            confirmText: "另存为新项目",
-          }));
-        if (!keep) return false;
-      }
-      if (timer.current) {
-        clearTimeout(timer.current);
-        timer.current = null;
-      }
       const generation = epoch.current;
+      const version = editVersion.current;
       const next = {
         ...p,
         id: uid(),
@@ -328,10 +331,6 @@ export function useProjects() {
         builtin: false,
       };
       if (toCloud) {
-        if (!sessionRef.current) {
-          notify.fail("请先登录");
-          return false;
-        }
         const thumbnail = compactThumbnail(next.state);
         const { error } = await attempt(supabase
           .from("interior_design_projects")
@@ -347,51 +346,42 @@ export function useProjects() {
           notify.error("创建云端项目失败", error);
           return false;
         }
+        if (version !== editVersion.current) {
+          notify.warning("已创建「" + next.name + "」，因有新的编辑，仍停留在当前项目");
+          return false;
+        }
         setStatus(STATUS.cloud);
-      } else persist([next, ...guestsRef.current]);
+      } else if (!persist([next, ...guestsRef.current])) return false;
       epoch.current++;
       dirty.current = false;
+      conflicted.current = false;
       activeRef.current = next;
       setActive(next);
       return true;
     },
-    [confirm, persist, save],
+    [persist],
   );
-  const saveGuestToCloud = useCallback(async (): Promise<boolean> => {
-    const p = activeRef.current;
-    if (!sessionRef.current || !p || p.cloud || p.builtin) return false;
-    const next: Project = {
-      ...p,
-      id: uid(),
-      name: "修改的第一个版本",
-      revision: 0,
-      updatedAt: new Date().toISOString(),
-      cloud: true,
-      system: false,
-    };
-    const thumbnail = compactThumbnail(next.state);
-    const { error } = await attempt(supabase
-      .from("interior_design_projects")
-      .insert({
-        id: next.id,
-        name: next.name,
-        state: next.state as unknown as Json,
-        schema_version: 2,
-        thumbnail: thumbnail as unknown as Json,
-      }));
-    if (error) {
-      notify.error("保存到云端失败", error);
-      return false;
-    }
-    epoch.current++;
-    dirty.current = false;
-    activeRef.current = next;
-    setActive(next);
-    setStatus(STATUS.cloud);
-    trackGuestSavedToCloud();
-    notify.success("已保存到云端项目「" + next.name + "」");
+  const create = useCallback(async (p: Project, toCloud = false) => {
+    const generation = epoch.current;
+    if (!sessionRef.current || !(await save()) || generation !== epoch.current) return false;
+    return insertProject(p, toCloud);
+  }, [insertProject, save]);
+  const saveAsCopy = useCallback(async () => {
+    const source = activeRef.current;
+    if (!source?.cloud || !conflicted.current) return false;
+    const name = source.name.slice(0, 94) + " · 副本";
+    if (!(await insertProject({ ...source, name }, true))) return false;
+    notify.success("已另存为「" + name + "」");
     return true;
-  }, []);
+  }, [insertProject]);
+  const saveGuestToCloud = useCallback(async (p = activeRef.current): Promise<boolean> => {
+    if (!p || p.cloud || p.builtin) return false;
+    const name = "修改的第一个版本";
+    if (!(await insertProject({ ...p, name }, true))) return false;
+    trackGuestSavedToCloud();
+    notify.success("已保存到云端项目「" + name + "」");
+    return true;
+  }, [insertProject]);
   const remove = useCallback(
     async (p: ProjectSummary) => {
       if (!sessionRef.current || p.builtin || isBuiltinId(p.id) || p.system) return false;
@@ -525,6 +515,7 @@ export function useProjects() {
     guestEdits,
     update,
     save,
+    saveAsCopy,
     open,
     openById,
     current,

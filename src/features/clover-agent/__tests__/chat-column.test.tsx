@@ -72,7 +72,7 @@ describe("CloverChatColumn", () => {
     const render = (busy: boolean) => renderToStaticMarkup(<CloverChatColumn
       agent={agent({ busy, connection: "online", model: model.id })} loggedIn login={vi.fn()} onSelectObject={vi.fn()} />);
     const available = render(false);
-    expect(available).toContain('aria-label="评论"');
+    expect(available).toMatch(/<button(?=[^>]*aria-label="选择")(?=[^>]*aria-pressed="false")/);
     expect(available).not.toContain("退出评论");
     expect(available).toContain(`aria-label="选择模型：${model.name}"`);
     expect(available).toContain(`<span>${model.name}</span>`);
@@ -80,6 +80,12 @@ describe("CloverChatColumn", () => {
     const busy = render(true);
     expect(busy).toMatch(/<button(?=[^>]*选择模型：)[^>]*disabled/);
     expect(busy).toContain('aria-label="停止生成"');
+  });
+  it("左下角选择入口反映画布工具的开启状态", () => {
+    const html = renderToStaticMarkup(<CloverChatColumn agent={agent()} loggedIn login={vi.fn()}
+      onSelectObject={vi.fn()} selectionActive />);
+    expect(html).toMatch(/<button(?=[^>]*aria-label="选择")(?=[^>]*aria-pressed="true")/);
+    expect(html).toContain("<span>选择</span>");
   });
   it("游客看到对话栏与登录提示，发送按钮可点击（点击后触发登录）", () => {
     const html = renderToStaticMarkup(<CloverChatColumn agent={agent({ connection: "idle", reason: "" })} loggedIn={false} login={vi.fn()} />);
@@ -108,21 +114,28 @@ describe("CloverChatColumn", () => {
     expect(render({ busy: true })).toMatch(/<button(?=[^>]*新建对话)[^>]*disabled/);
   });
 
-  it("对话列表走分页契约，标记当前项并支持重命名、继续加载和重试", () => {
+  it("对话历史每页 10 条；第 11 条出现时才挂载滚动哨兵，并支持重命名和重试", () => {
     const { sessions } = agent();
     const render = () => renderToStaticMarkup(<SessionList sessions={sessions} reason="" />);
     pagedListFake.reset();
-    pagedListFake.remote.list = [sessions.current, { id: "s2", title: "书房" }];
-    pagedListFake.remote.total = 21;
+    pagedListFake.remote.list = [sessions.current, { id: "s2", title: "书房" },
+      ...Array.from({ length: 8 }, (_, i) => ({ id: String(i), title: `卧室 ${i}` }))];
+    expect(render()).not.toContain("正在加载更多");
+    pagedListFake.remote.total = 11;
     const html = render();
-    expect(pagedListFake.options?.key).toBe("3:");
-    const first = { page: 1, pageSize: 20 };
+    expect(pagedListFake.options).toMatchObject({ key: "3:", pageSize: 10 });
+    const first = { page: 1, pageSize: 10 };
     pagedListFake.options?.remote?.(first);
     expect(sessions.source).toHaveBeenCalledWith(first, "");
     expect(html).toContain('aria-current="true"');
     expect(html).toMatch(/<input(?=[^>]*搜索历史对话)[^>]*maxLength="60"/i);
     expect(html).toContain("重命名对话：书房");
     expect(html).toContain("正在加载更多");
+    pagedListFake.loading = true;
+    const loading = render();
+    expect(loading).toContain("加载对话中");
+    expect(loading).not.toMatch(/重命名对话：书房|正在加载更多/);
+    pagedListFake.loading = false;
     pagedListFake.error = "读取失败";
     expect(render()).toContain("重试");
     pagedListFake.reset();
@@ -239,14 +252,15 @@ describe("CloverChatColumn", () => {
 
 describe("CommentComposer", () => {
   const draft = { ...pendingComment, number: 0, phase: "draft" as const, text: "", images: [] };
-  it("选中对象即可输入，不抢焦点，只有展开时才显示属性和取消", () => {
+  it("选中对象即可输入，不抢焦点；展开时仅呈现横向操作条和切回按钮", () => {
     const collapsed = renderToStaticMarkup(<CommentComposer inline onEdit={vi.fn()} agent={agent()} />);
     expect(collapsed).toContain('placeholder="添加评论…"');
     expect(collapsed).not.toMatch(/autofocus|取消评论|aria-label="发送"/i);
     expect(collapsed).toContain('aria-label="展开编辑"');
     expect(collapsed).toContain('aria-label="添加图片"');
-    const expanded = renderToStaticMarkup(<CommentComposer inline onEdit={vi.fn()} agent={agent()}><div>属性区域</div></CommentComposer>);
-    expect(expanded).toMatch(/收起编辑[\s\S]*描述这些更改…[\s\S]*属性区域[\s\S]*取消评论[\s\S]*确认评论/);
+    const expanded = renderToStaticMarkup(<CommentComposer inline onEdit={vi.fn()} agent={agent()}><button>复制对象</button></CommentComposer>);
+    expect(expanded).toMatch(/收起编辑[\s\S]*复制对象/);
+    expect(expanded).not.toMatch(/textarea|取消评论|确认评论|添加图片/);
   });
   it("草稿为空时不能确认；有文字后可以确认", () => {
     const empty = renderToStaticMarkup(<CommentComposer agent={agent({ draft })} />);

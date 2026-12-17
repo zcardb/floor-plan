@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { uuid, verifyTicket, type Ticket } from "./ticket";
-import { requestModel, userText, type History, type ModelEnv } from "./model";
+import { ProposalError, requestModel, userText, type History, type ModelEnv } from "./model";
 import { validContent, type ServerMessage, type Content } from "../../src/features/clover-agent/model/protocol";
 import type { DesignEdit } from "../../src/features/clover-agent/model/design-edits";
 import { findChatModel, IMAGE_MODEL } from "../../src/features/clover-agent/model/models";
@@ -9,25 +9,59 @@ import { renderImage } from "./image";
 type Bindings = ModelEnv;
 type EventData<T> = T extends ServerMessage ? Omit<T, "seq" | "v"> : never;
 type SocketState = { projectId: string; sessionId: string; ready: boolean; until: number };
-type Snapshot = { rooms: { id: string; name: string }[]; furniture: { id: string; name: string }[]; unit: "mm"; truncated?: boolean };
+type Named = { id: string; name: string };
+type Snapshot = {
+  rooms: Named[]; furniture: (Named & { geometryLocked?: boolean })[];
+  catalog?: Named[]; floors?: Named[];
+  unit: "mm"; truncated?: boolean;
+};
 
 function validSnapshot(s: Snapshot) {
   return s?.unit === "mm" && Array.isArray(s.rooms) && s.rooms.length <= 50 &&
     Array.isArray(s.furniture) && s.furniture.length <= 100 &&
-    [...s.rooms, ...s.furniture].every(x => typeof x?.id === "string" && typeof x.name === "string") &&
+    (s.catalog === undefined || Array.isArray(s.catalog)) && (s.floors === undefined || Array.isArray(s.floors)) &&
+    [...s.rooms, ...s.furniture, ...(s.catalog ?? []), ...(s.floors ?? [])]
+      .every(x => typeof x?.id === "string" && typeof x.name === "string") &&
     JSON.stringify(s).length <= 50000;
 }
 
 function description(snapshot: Snapshot, edits: DesignEdit[]) {
+  const requireTarget = <T extends Named>(list: T[] | undefined, id: string, label: string) => {
+    const target = list?.find(x => x.id === id);
+    if (!target) throw new ProposalError("没有找到指定的" + label + "，请重新选择后再试。");
+    return target;
+  };
   return edits.map(e => {
-    const target = (e.kind === "room" ? snapshot.rooms : snapshot.furniture).find(x => x.id === e.id);
-    if (!target) throw new Error("unknown target");
-    const changes = e.name ? ["改名为「" + e.name + "」"] : [];
-    if (e.kind === "furniture") {
-      if (e.color) changes.push("颜色改为 " + e.color);
+    const changes: string[] = [];
+    if (e.kind === "room") {
+      const room = requireTarget(snapshot.rooms, e.id, "房间");
+      if (e.name) changes.push("改名为「" + e.name + "」");
+      if (e.mat) changes.push("地面改为" + requireTarget(snapshot.floors, e.mat, "地材").name);
+      return room.name + "：" + changes.join("，");
+    }
+    const target = e.kind === "add_furniture"
+      ? requireTarget(snapshot.catalog, e.catalogId, "目录商品")
+      : requireTarget(snapshot.furniture, e.id, "家具");
+    if ("geometryLocked" in target && target.geometryLocked &&
+      (e.kind === "delete_furniture" || e.kind === "furniture" && (e.dx || e.dy || e.roomId || e.w || e.d || e.height || e.rot !== undefined))) {
+      throw new ProposalError("组合内家具或楼梯不支持单独移动、变形或删除。");
+    }
+    if (e.kind === "delete_furniture") return "删除「" + target.name + "」";
+    const room = e.roomId && requireTarget(snapshot.rooms, e.roomId, "房间").name;
+    if (e.kind === "add_furniture") {
+      changes.push("添加至" + room);
+      changes.push(e.cx === undefined ? "自动选位" : "中心 (" + e.cx + ", " + e.cy + ") mm");
+    } else {
+      if (room) changes.push("移至" + room + (e.dx || e.dy ? "" : "（自动选位）"));
       if (e.dx) changes.push((e.dx > 0 ? "向右" : "向左") + Math.abs(e.dx) + " mm");
       if (e.dy) changes.push((e.dy > 0 ? "向下" : "向上") + Math.abs(e.dy) + " mm");
     }
+    if (e.w) changes.push("宽 " + e.w + " mm");
+    if (e.d) changes.push("深 " + e.d + " mm");
+    if (e.height) changes.push("高 " + e.height + " mm");
+    if (e.rot !== undefined) changes.push("转至 " + e.rot + "°");
+    if (e.name) changes.push("改名为「" + e.name + "」");
+    if (e.color) changes.push("颜色改为 " + e.color);
     return target.name + "：" + changes.join("，");
   }).join("\n");
 }
@@ -60,6 +94,7 @@ export class CloverSession extends DurableObject<Bindings> {
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS tickets (id TEXT PRIMARY KEY, expires INTEGER);
       CREATE TABLE IF NOT EXISTS turns (id TEXT PRIMARY KEY, started INTEGER, prompt TEXT, reply TEXT, action TEXT);
+      CREATE TABLE IF NOT EXISTS action_claims (action TEXT PRIMARY KEY, claim TEXT NOT NULL, expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, turn TEXT, body TEXT);
       CREATE INDEX IF NOT EXISTS by_turn ON events(turn);
     `);
@@ -116,11 +151,12 @@ export class CloverSession extends DurableObject<Bindings> {
 
   // Page by whole turns, not token events. Historical frames do not advance the live replay cursor.
   private history(ws: WebSocket, before: number) {
+    const pageSize = 10;
     const page = this.sql.exec<{ n: number }>(
-      "SELECT rowid AS n FROM turns WHERE rowid < ? ORDER BY rowid DESC LIMIT 21",
-      before || Number.MAX_SAFE_INTEGER,
+      "SELECT rowid AS n FROM turns WHERE rowid < ? ORDER BY rowid DESC LIMIT ?",
+      before || Number.MAX_SAFE_INTEGER, pageSize + 1,
     ).toArray();
-    const min = page[Math.min(19, page.length - 1)]?.n ?? 0;
+    const min = page[Math.min(pageSize, page.length) - 1]?.n ?? 0;
     let seq = 0;
     for (const row of this.sql.exec<{ seq: number; body: string }>(
       "SELECT seq,body FROM events WHERE turn IN (SELECT id FROM turns WHERE rowid BETWEEN ? AND ?) ORDER BY seq",
@@ -130,7 +166,7 @@ export class CloverSession extends DurableObject<Bindings> {
       const data = JSON.stringify({ ...JSON.parse(row.body), seq });
       ws.send(before ? "history:" + data : data);
     }
-    ws.send(JSON.stringify({ v: 1, type: "history_end", seq: 0, before: page.length > 20 ? min : 0 }));
+    ws.send(JSON.stringify({ v: 1, type: "history_end", seq: 0, before: page.length > pageSize ? min : 0 }));
     return seq;
   }
 
@@ -138,9 +174,23 @@ export class CloverSession extends DurableObject<Bindings> {
     ws.close(1000);
   }
 
+  private finishAction(actionId: string, claimId: string | undefined, approved: boolean, message: string) {
+    const lock = this.sql.exec<{ claim: string }>("SELECT claim FROM action_claims WHERE action=?", actionId).toArray()[0];
+    // Legacy v1 clients may finish an unclaimed action, but can never consume another tab's grant.
+    if (lock?.claim !== claimId) return;
+    this.sql.exec("DELETE FROM action_claims WHERE action=?", actionId);
+    const row = this.sql.exec<{ id: string }>("UPDATE turns SET action=NULL WHERE action=? RETURNING id", actionId).toArray()[0];
+    if (row) this.publish(row.id, { type: "action_result", actionId, approved, message: message.slice(0, 300) });
+  }
+
   async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer) {
     const state: SocketState = ws.deserializeAttachment();
     if (Date.now() >= state.until) return ws.close(4001, "renew");
+    // A lost receipt is ambiguous: close the proposal without letting a second browser apply it.
+    const expired = this.sql.exec<{ action: string; claim: string }>(
+      "SELECT action, claim FROM action_claims WHERE expires <= ?", Date.now(),
+    ).toArray();
+    for (const item of expired) this.finishAction(item.action, item.claim, false, "确认超时，未收到编辑器回执，请核对当前方案。");
     if (raw === "ping" && state.ready) return ws.send("pong");
     if (typeof raw !== "string" || raw.length > 1_700_000) return ws.close(1009, "invalid size");
     let msg;
@@ -160,9 +210,17 @@ export class CloverSession extends DurableObject<Bindings> {
       if (this.task && this.task.id === msg.turnId) this.task.abort.abort();
       return;
     }
-    if (msg.type === "confirm_action" && uuid(msg.actionId) && typeof msg.approved === "boolean" && typeof msg.message === "string") {
-      const row = this.sql.exec<{ id: string }>("UPDATE turns SET action=NULL WHERE action=? RETURNING id", msg.actionId).toArray()[0];
-      if (row) this.publish(row.id, { type: "action_result", actionId: msg.actionId, approved: msg.approved, message: msg.message.slice(0, 300) });
+    if (msg.type === "claim_action" && uuid(msg.actionId) && uuid(msg.claimId)) {
+      const granted = this.sql.exec(
+        "INSERT OR IGNORE INTO action_claims (action, claim, expires) SELECT action, ?, ? FROM turns WHERE action=? RETURNING action",
+        msg.claimId, Date.now() + 15_000, msg.actionId,
+      ).toArray().length === 1;
+      ws.send(JSON.stringify({ v: 1, type: "claim_result", actionId: msg.actionId, claimId: msg.claimId, granted, seq: 0 }));
+      return;
+    }
+    if (msg.type === "confirm_action" && uuid(msg.actionId) && (msg.claimId === undefined || uuid(msg.claimId)) &&
+        typeof msg.approved === "boolean" && typeof msg.message === "string") {
+      this.finishAction(msg.actionId, msg.claimId, msg.approved, msg.message);
       return;
     }
     if (msg.type === "resolve_comment" && typeof msg.commentId === "string" && msg.commentId.length <= 100) {
@@ -176,6 +234,10 @@ export class CloverSession extends DurableObject<Bindings> {
     if (msg.type !== "user_message" || !uuid(msg.clientId)) return ws.close(1008, "invalid message");
     const { clientId: turnId, snapshot, designRevision, text, comments, images } = msg;
     if (this.sql.exec("SELECT 1 FROM turns WHERE id=?", turnId).toArray().length) return;
+    if (this.sql.exec("SELECT 1 FROM action_claims LIMIT 1").toArray().length) {
+      ws.send(JSON.stringify({ v: 1, type: "rejected", seq: 0, turnId, message: "正在确认上一个提案，请稍后重试。" }));
+      return;
+    }
     const content = { text, comments, images, quotes: msg.quotes };
     const model = findChatModel(msg.model ?? this.env.ENTER_AI_MODEL);
     const invalidImagePrompt = model?.id === IMAGE_MODEL &&
@@ -256,6 +318,8 @@ export class CloverSession extends DurableObject<Bindings> {
       if (abort.signal.aborted) {
         this.sql.exec("UPDATE turns SET reply='' WHERE id=?", turnId);
         this.publish(turnId, { type: "turn_cancelled", turnId });
+      } else if (err instanceof ProposalError) {
+        this.failed(turnId, err.message);
       } else {
         const status = err instanceof Error && /^HTTP \d{3}$/.test(err.message) ? err.message : "stream";
         console.warn({ event: "upstream_failed", status });

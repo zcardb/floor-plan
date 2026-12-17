@@ -15,12 +15,14 @@ export function openChat(projectId: string, listener: Listener, sessionId?: stri
   let stopped = false;
   let state = connectionMachine.initial;
   let latest = 0;
+  let initialized = false;
   let failures = 0;
   let socket: WebSocket | null = null;
   let timer: ReturnType<typeof setTimeout>;
   let heartbeat: ReturnType<typeof setInterval>;
   let lastSeen = 0;
   const pending = new Map<string, string>();
+  let claim: { actionId: string; claimId: string; settle: (granted: boolean) => void } | null = null;
 
   function transition(event: ConnectionEvent, reason = "") {
     const next = connectionMachine.step(state, event);
@@ -31,14 +33,38 @@ export function openChat(projectId: string, listener: Listener, sessionId?: stri
   }
 
   function send(message: ClientMessage, key?: string) {
-    if (state !== "online" || socket?.readyState !== WebSocket.OPEN) return false;
+    if (stopped || state !== "online" || socket?.readyState !== WebSocket.OPEN) return false;
     const frame = encodeClientMessage(message);
-    socket.send(frame);
+    try {
+      socket.send(frame);
+    } catch {
+      if (message.type === "confirm_action" && key) pending.set(key, frame);
+      socket.close();
+      return false;
+    }
     if (key) pending.set(key, frame);
     return true;
   }
 
+  // 授权只属于本次连接，不进入重发队列；只有编辑结果回执可以断线重发。
+  async function claimAction(actionId: string): Promise<string | null> {
+    if (claim || pending.has(actionId)) return null;
+    const claimId = crypto.randomUUID();
+    const deadline = Date.now() + 5000;
+    if (!send({ v: 1, type: "claim_action", actionId, claimId })) return null;
+    return new Promise(resolve => {
+      const timeout = setTimeout(() => settle(false), 5000);
+      function settle(granted: boolean) {
+        clearTimeout(timeout);
+        claim = null;
+        resolve(granted && Date.now() < deadline && socket?.readyState === WebSocket.OPEN ? claimId : null);
+      }
+      claim = { actionId, claimId, settle };
+    });
+  }
+
   function disconnected() {
+    claim?.settle(false);
     clearTimeout(timer);
     clearInterval(heartbeat);
     if (stopped) return;
@@ -72,7 +98,8 @@ export function openChat(projectId: string, listener: Listener, sessionId?: stri
       timer = setTimeout(() => ws.close(), 15000);
       ws.onopen = () => {
         if (stopped) return ws.close();
-        ws.send(encodeClientMessage({ v: 1, type: "hello", projectId, lastSeq: latest }));
+        // Initial replay also carries the older-page cursor. Retry it in full if the handshake was interrupted.
+        ws.send(encodeClientMessage({ v: 1, type: "hello", projectId, lastSeq: initialized ? latest : 0 }));
       };
       ws.onclose = () => { if (ws === socket) disconnected(); };
       ws.onmessage = e => {
@@ -87,6 +114,10 @@ export function openChat(projectId: string, listener: Listener, sessionId?: stri
         }
         const msg = parseServerMessage(e.data);
         if (!msg) return;
+        if (msg.type === "claim_result") {
+          if (claim?.actionId === msg.actionId && claim.claimId === msg.claimId) claim.settle(msg.granted);
+          return;
+        }
         if (msg.type === "history_end") {
           listener.onHistory?.(msg.before, history.splice(0));
           return;
@@ -99,6 +130,7 @@ export function openChat(projectId: string, listener: Listener, sessionId?: stri
           if (msg.sessionId !== sessionId) return ws.close();
           if (state !== "connecting") return;
           clearTimeout(timer);
+          initialized = true;
           failures = 0;
           transition("open");
           for (const frame of pending.values()) ws.send(frame);
@@ -123,6 +155,7 @@ export function openChat(projectId: string, listener: Listener, sessionId?: stri
   void connect();
   return {
     send,
+    claimAction,
     retry() {
       if (state !== "unavailable" && state !== "expired" && state !== "reconnecting") return;
       failures = 0;
@@ -130,6 +163,7 @@ export function openChat(projectId: string, listener: Listener, sessionId?: stri
     },
     close() {
       stopped = true;
+      claim?.settle(false);
       clearTimeout(timer);
       clearInterval(heartbeat);
       socket?.close();

@@ -1,0 +1,9 @@
+.account-import-list .account-furniture-list {
+  max-height: none;
+  overflow: visible;
+}
+.account-import-list .list-load-more {
+  min-height: var(--ctl-md);
+  margin: var(--sp-col) 0;
+  font-size: var(--fs-meta);
+}

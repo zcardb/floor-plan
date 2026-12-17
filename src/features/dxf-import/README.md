@@ -15,3 +15,4 @@
 ## 规则
 
 - 图层中文名的匹配规则与 `lib/drawing` 的导出图层名一致（`layer-names` 有守护测试，见 `lib/drawing/README.md`）。
+- 导入选择器开放 DXF 与 JSON；选择 DWG 仅给出转换提示。上限为 5 MB。JSON 只接受版本 2 的 `{name, ...design}` 或 `{name, state}`，复用 `validateDesign` 校验内容；未知版本不走旧家具列表的迁移逻辑。校验后只交给新建流程，恢复为独立副本。

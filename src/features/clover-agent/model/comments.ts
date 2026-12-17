@@ -280,9 +280,9 @@ export function pendingComments<T extends AgentComment>(comments: readonly T[]):
   return comments.filter(isPending);
 }
 
-/** 画布上要显示图钉的评论：已确认且未解决、未撤回；对象已不存在的评论不画图钉。 */
+/** 仅待发评论在画布留图钉。已收讫的评论仍可从对话定位，不随历史回放重画。 */
 export function pinnedComments<T extends AgentComment>(comments: readonly T[]): T[] {
-  return comments.filter((c) => c.phase === "queued" || c.phase === "sent" || c.phase === "working");
+  return comments.filter((c) => c.phase === "queued" && !c.dispatched);
 }
 
 /** 目标对象在当前方案中是否仍存在。成组家具只要还有成员存在就算存在。 */

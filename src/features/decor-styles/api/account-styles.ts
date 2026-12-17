@@ -10,7 +10,10 @@ type Row = { data: Record<string, unknown> | null };
 /** 我的装修风格的一页（新建的在前）；counts 按风格大类统计，未归类的计在空串下。 */
 export async function accountStylePage(request: PageRequest, { category, query }: { category?: string; query?: string } = {}): Promise<PageResult<DecorStyle>> {
   const page = await readPage<Row>('interior_library_page', { p_kinds: ['style'], p_major: null, p_category: category || null, p_query: query?.trim() || null }, request);
-  return { ...page, list: page.list.flatMap(row => styleFromRow(row.data ?? {}) ?? []) };
+  return {
+    ...page, pagination: { ...page.pagination, sourceRows: page.list.length },
+    list: page.list.flatMap(row => styleFromRow(row.data ?? {}) ?? []),
+  };
 }
 
 /** 按 id 读一套我的风格（直接打开 /styles/:id 时用）；不存在时返回 null。 */

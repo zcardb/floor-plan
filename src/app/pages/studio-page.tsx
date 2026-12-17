@@ -7,6 +7,7 @@ import { transferGuestDraft } from '@/features/clover-agent';
 import { AccountCostSaveContext, CostDefaultsContext } from '@/contexts/account-costs/cost-defaults-context';
 import { useStudioRoute } from '../hooks/use-studio-route';
 import { createProject } from '@/lib/floor-plan/templates';
+import type { Project } from '@/lib/floor-plan/types';
 import { isBuiltinId } from '@/lib/floor-plan/template-presets';
 import { PROJECTS_PATH, cmsPath, stylePath } from '../routes';
 import { notify } from '@/lib/notify';
@@ -24,7 +25,7 @@ const StudioPage=()=>{
   const route=useStudioRoute(projects,cmsDirty),view=route.view,goToActive=route.goToActive;
   // 登录弹窗第一次打开后才挂载，之后保持挂载以保留关闭动画。
   const setAuthOpen=(open:boolean)=>{if(open)setAuthMounted(true);setAuthOpenState(open);};
-  const pendingCloud=useRef<string|null>(null),guestSave=useRef(projects.saveGuestToCloud);
+  const pendingCloud=useRef<Project|null>(null),guestSave=useRef(projects.saveGuestToCloud);
   guestSave.current=projects.saveGuestToCloud;
   const owner=projects.session?.user.id;
   // 打开 / 新建 / 复制成功后把地址切到该项目；游客只有一份本机草稿，始终停在首页。
@@ -39,17 +40,30 @@ const StudioPage=()=>{
     return entered(ok);
   };
   const login=()=>{pendingCloud.current=null;setAuthIntent(null);setAuthOpen(true);};
-  // 游客顶部的「登录并保存到云端」：先记下意图，登录成功后转存并直接进入该项目。
-  const cloudSave=async()=>{if(owner)return false;pendingCloud.current=projects.active?.id;setAuthIntent('cloud');setAuthOpen(true);return false;};
+  const cloudSave=async()=>{
+    const source=projects.current();
+    if(!source || source.builtin)return false;
+    if(owner && projects.status.kind==='conflict')return entered(await projects.saveAsCopy());
+    if(!(await projects.save()) || projects.current()?.id!==source.id)return false;
+    if(owner){
+      notify.success(source.cloud?'已保存到云端':'已保存到本机');
+      return true;
+    }
+    // 登录会重置 active，保存当前游客选中的模板快照，不能转存默认户型。
+    pendingCloud.current=source;
+    setAuthIntent('cloud');
+    setAuthOpen(true);
+    return false;
+  };
   const current = projects.current;
   useEffect(()=>{
     const from = pendingCloud.current;
     if(!owner || !from)return;
     pendingCloud.current=null;
-    void guestSave.current().then(ok=>{
+    void guestSave.current(from).then(ok=>{
       const project = current();
       if (!ok || !project?.cloud) return;
-      transferGuestDraft(from, owner, project.id);
+      transferGuestDraft(from.id, owner, project.id);
       goToActive();
     });
   },[owner,goToActive,current]);

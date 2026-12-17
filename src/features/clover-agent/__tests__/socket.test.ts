@@ -65,6 +65,73 @@ describe("Clover socket", () => {
     expect(exchange).toHaveBeenCalledTimes(2);
   });
 
+  it("retrieves the history cursor after interrupted first replay without duplicating visible messages", async () => {
+    const onHistory = vi.fn(), onEvent = vi.fn();
+    const client = openChat("project", { onHistory, onEvent, onState: vi.fn() });
+    await vi.advanceTimersByTimeAsync(0);
+    const message = { type: "notice", seq: 50, level: "info", message: "previous" };
+    sockets[0].receive(message);
+    sockets[0].close();
+    await vi.advanceTimersByTimeAsync(1300);
+    const next = sockets[1];
+    next.onopen!();
+    expect(JSON.parse(next.sent[0]).lastSeq).toBe(0);
+    next.receive(message);
+    next.receive({ type: "history_end", seq: 0, before: 4 });
+    next.ready(50);
+    expect(onEvent).toHaveBeenCalledTimes(1);
+    expect(onHistory).toHaveBeenCalledWith(4, []);
+    client.close();
+  });
+
+  it("only grants the matching request, never advances the replay cursor for a private claim", async () => {
+    const { client, onEvent } = start();
+    await vi.advanceTimersByTimeAsync(0);
+    const socket = sockets[0];
+    socket.ready();
+    const grant = client.claimAction("proposal");
+    const claim = JSON.parse(socket.sent[0]);
+    expect(claim).toMatchObject({ type: "claim_action", actionId: "proposal" });
+    expect(await client.claimAction("proposal")).toBeNull();
+    const response = { ...claim, type: "claim_result", seq: 0, granted: true };
+    socket.receive({ ...response, claimId: "wrong" });
+    socket.receive(response);
+    expect(await grant).toBe(claim.claimId);
+    expect(onEvent).not.toHaveBeenCalled();
+    const receipt = { v: 1, type: "confirm_action", actionId: "proposal", claimId: claim.claimId, approved: true, message: "ok" } as const;
+    client.send(receipt, receipt.actionId);
+    expect(await client.claimAction("proposal")).toBeNull();
+    socket.close();
+    await vi.advanceTimersByTimeAsync(1300);
+    sockets[1].onopen!();
+    sockets[1].ready();
+    expect(sockets[1].sent.map(frame => JSON.parse(frame))).toEqual([
+      { v: 1, type: "hello", projectId: "project", lastSeq: 0 }, receipt,
+    ]);
+    client.close();
+  });
+
+  it("denial, timeout, transport failure and disconnect release the local lock without granting permission", async () => {
+    const { client } = start();
+    await vi.advanceTimersByTimeAsync(0);
+    const socket = sockets[0];
+    socket.ready();
+    const rejected = client.claimAction("p");
+    socket.receive({ ...JSON.parse(socket.sent[0]), type: "claim_result", seq: 0, granted: false });
+    expect(await rejected).toBeNull();
+    const late = client.claimAction("p");
+    await vi.advanceTimersByTimeAsync(6000);
+    socket.receive({ ...JSON.parse(socket.sent[1]), type: "claim_result", seq: 0, granted: true });
+    expect(await late).toBeNull();
+    vi.spyOn(socket, "send").mockImplementationOnce(() => { throw new Error("offline"); });
+    expect(await client.claimAction("p")).toBeNull();
+    const disconnected = client.claimAction("p");
+    socket.close();
+    expect(await disconnected).toBeNull();
+    expect(await client.claimAction("p")).toBeNull();
+    client.close();
+  });
+
   it("stops automatic retries on expired login and allows explicit retry", async () => {
     exchange.mockResolvedValueOnce({ kind: "unauthorized", message: "expired" });
     const { client, onState } = start();

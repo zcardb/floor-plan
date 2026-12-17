@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { PendingQuotes, QuoteSelection, SentQuotes } from "../components/chat-quotes";
+import { PendingQuotes, QuoteEditor, QuoteSelection, SentQuotes } from "../components/chat-quotes";
 import type { ReplyQuote } from "../model/protocol";
 
 const quotes: ReplyQuote[] = [
@@ -27,6 +27,18 @@ describe("引用回复", () => {
       expect(html).toContain(`aria-label="移除引用 ${index}"`);
     }
     expect(html).not.toContain("<img");
+  });
+
+  it("先预览引用再确认，允许不填评论，弹层不创建表单或发送按钮", () => {
+    const confirm = vi.fn();
+    const html = renderToStaticMarkup(<QuoteEditor text={quotes[1].text} onConfirm={confirm} onCancel={vi.fn()} />);
+    expect(html).toContain('role="dialog" aria-label="引用回复"');
+    expect(html).toContain("&lt;img src=x&gt;\n靠墙放柜子");
+    expect(html).toMatch(/<textarea(?=[^>]*aria-label="引用评论")(?=[^>]*maxLength="1000")/i);
+    expect(html).toMatch(/<button type="button"[^>]*>取消<\/button>/);
+    expect(html).toMatch(/<button type="button"[^>]*>确认添加<\/button>/);
+    expect(html).not.toMatch(/<form|提交|发送|\s(?:required|disabled)(?:=|\s|>)/);
+    expect(confirm).not.toHaveBeenCalled();
   });
 
   it("已发送的引文和评论按纯文本展示，不含编辑入口或空白评论", () => {

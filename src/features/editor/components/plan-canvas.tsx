@@ -95,7 +95,8 @@ interface Props {
   startWallTool?: () => void;
   onDimensionSelect?: (segment: DimensionSegment) => void;
   selectedDimension?: DimensionBinding;
-  /** 已确认评论的图钉（只读叠加层，不参与导出）。 */
+  /** 提案预览的部件轮廓与待发图钉均不参与导出。 */
+  reviewIds?: ReadonlySet<string>;
   commentPins?: CanvasCommentPin[];
   onCommentPin?: (id: string) => void;
 }
@@ -132,6 +133,7 @@ export const PlanCanvas = forwardRef<CanvasHandle, Props>(function PlanCanvas(
     startWallTool,
     onDimensionSelect,
     selectedDimension,
+    reviewIds,
     commentPins,
     onCommentPin,
   },
@@ -478,7 +480,7 @@ export const PlanCanvas = forwardRef<CanvasHandle, Props>(function PlanCanvas(
   return (
     <svg
       ref={svg}
-      className={"plan-canvas tool-" + tool + (readOnly ? " read-only" : "") + (spacePan ? " is-panning" : "")}
+      className={"plan-canvas tool-" + tool + (readOnly ? " read-only" : "") + (spacePan || tool === "pan" ? " is-panning" : "")}
       viewBox={`${view.x} ${view.y} ${size.w / view.s} ${size.h / view.s}`}
       role="application"
       aria-label="户型平面编辑画布"
@@ -496,8 +498,8 @@ export const PlanCanvas = forwardRef<CanvasHandle, Props>(function PlanCanvas(
         }
       }}
       onPointerDown={(e) => {
-        // 中键拖动或按住空格拖动：只平移画布（鼠标用户的平移方式；触控板用双指滑动）。
-        const viewPan = e.button === 1 || (e.button === 0 && spaceHeld.current);
+        // 关闭选择时沿用空格拖动逻辑，不拾取或移动对象。
+        const viewPan = e.button === 1 || (e.button === 0 && (spaceHeld.current || tool === "pan"));
         if (e.button && !viewPan) return;
         const begin = () => {
         closePanels();
@@ -1136,6 +1138,15 @@ export const PlanCanvas = forwardRef<CanvasHandle, Props>(function PlanCanvas(
               ))}
         </g>
       )}
+      {reviewIds && <g data-export-hide="true" pointerEvents="none" className="proposal-outlines"
+        stroke="var(--plan-selection)" strokeWidth={2 / view.s} fill="none" strokeDasharray={`${6 / view.s} ${3 / view.s}`}>
+        {design.rooms.filter(room => reviewIds.has(room.id)).map(room => (
+          <path key={room.id} d={roomPath(room)} />
+        ))}
+        {layers.furn && design.furniture.filter(f => reviewIds.has(f.id)).map(f => (
+          <polygon key={f.id} points={furnitureCorners(f).map(point => point.join(",")).join(" ")} />
+        ))}
+      </g>}
       {commentPins && commentPins.length > 0 && (
         <g className="comment-pins" data-export-hide="true">
           {commentPins.map((pin) => (

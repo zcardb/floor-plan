@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { notify } from "@/lib/notify";
 import { openChat } from "../api/socket";
 import type { ChatSession } from "../api/session";
@@ -7,6 +7,7 @@ import { CHAT_MODELS, IMAGE_MODEL, findChatModel } from "../model/models";
 import { commentsReducer, targetExists, type CommentsState } from "../model/comments";
 import type { ConnectionState } from "../model/connection";
 import { designRevision, designSnapshot } from "../model/design";
+import { evaluateProposal, type PreviewMode, type ProposalReview } from "../model/preview";
 import { validContent, type Content, type ServerMessage } from "../model/protocol";
 import type { CloverAgentOptions } from "./use-clover-agent";
 
@@ -16,6 +17,8 @@ export function useConversation(
 ) {
   const { projectId, connected, design, applyDesign } = options;
   const [chat, setChat] = useState(initialChat);
+  const [mode, setMode] = useState<PreviewMode>(null);
+  const localTurn = useRef("");
   const [modelId, selectModel] = useState<string>(CHAT_MODELS[0].id);
   const [before, setBefore] = useState(0);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -31,6 +34,7 @@ export function useConversation(
   const [activeSession, setActiveSession] = useState(selected);
   if (activeSession !== selected) {
     setActiveSession(selected);
+    setMode(null);
     selectModel(CHAT_MODELS[0].id);
     setChat(initialChat);
     setBefore(0);
@@ -94,6 +98,8 @@ export function useConversation(
           return;
         }
         setChat(prev => applyEvent(prev, event));
+        if (event.type === "user_message") setMode(null);
+        if (event.type === "proposal" && event.turnId === localTurn.current) setMode("after");
         if ((event.type === "user_message" || event.type === "turn_failed") && receipt.current?.id === event.turnId) {
           settle(event.type === "user_message");
           setSubmitting(null);
@@ -107,7 +113,7 @@ export function useConversation(
 
   const busy = !!(chat.active || submitting);
   async function submit(payload: Content) {
-    if (busy || receipt.current || !validContent(payload)) {
+    if (busy || deciding.current || receipt.current || !validContent(payload)) {
       notify.fail("请检查消息和附图后再发送");
       return false;
     }
@@ -122,16 +128,39 @@ export function useConversation(
       return false;
     }
     setSubmitting(clientId);
+    localTurn.current = clientId;
     return new Promise<boolean>(settle => { receipt.current = { id: clientId, settle }; });
   }
 
-  function confirm(id: string, approved: boolean) {
+  const candidate = useMemo(() => chat.proposal && evaluateProposal(design, chat.proposal), [design, chat.proposal]);
+  const review: ProposalReview | undefined = candidate && {
+    ...candidate, mode: candidate.after ? mode : null, setMode,
+  };
+
+  async function confirm(id: string, approved: boolean) {
     const proposal = chat.proposal;
-    if (proposal?.actionId !== id || id === deciding.current || connection !== "online") return;
+    const socket = client.current;
+    if (!socket || proposal?.actionId !== id || deciding.current || busy || connection !== "online" || (approved && !review?.after)) return;
     deciding.current = id;
-    const result = approved ? applyDesign(proposal.designRevision, proposal.edits) : { ok: false, message: "已拒绝修改" };
-    if (!client.current?.send({ v: 1, type: "confirm_action", actionId: id, approved: result.ok, message: result.message }, id)) {
-      notify.fail(result.message + " 对话状态未同步。");
+    try {
+      const claimId = await socket.claimAction(id);
+      if (client.current !== socket) return;
+      if (!claimId) return notify.fail("未取得提案确认权，请检查连接或其他窗口的处理结果。");
+      setMode(null);
+      // 授权往返期间可能发生手改，applyDesign 对最新画布再做版本核验。
+      let result = { ok: false, message: "已拒绝修改" };
+      if (approved) {
+        try {
+          result = applyDesign(proposal.designRevision, proposal.edits);
+        } catch {
+          result = { ok: false, message: "应用出错，请核对当前方案。" };
+        }
+      }
+      if (!socket.send({ v: 1, type: "confirm_action", actionId: id, claimId, approved: result.ok, message: result.message }, id)) {
+        notify.fail(result.message + " 对话状态未同步。");
+      }
+    } finally {
+      if (deciding.current === id) deciding.current = "";
     }
   }
 
@@ -143,6 +172,7 @@ export function useConversation(
   }
 
   return {
+    review,
     model: modelId,
     setModel(id: string) { if (!busy && findChatModel(id)) selectModel(id); },
     loadingOlder, hasOlder: before > 0,

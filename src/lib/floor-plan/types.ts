@@ -202,7 +202,7 @@ export type Selection = {
 } | null;
 /** 选择的稳定标识（成组选择为组内 id 拼接），用于 key 与依赖比较。 */
 export const selectionKey = (s: Selection) => !s ? '' : s.kind === 'group' ? `group:${s.ids.join(',')}` : `${s.kind}:${s.id}`;
-export type Tool = "select" | "wall" | "separator" | OpeningKind;
+export type Tool = "select" | "pan" | "wall" | "separator" | OpeningKind;
 export const isOpeningTool = (tool: Tool): tool is OpeningKind => tool === "door" || tool === "window" || tool === "passage";
 export interface Layers {
   grid: boolean;

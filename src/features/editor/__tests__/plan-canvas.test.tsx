@@ -250,6 +250,17 @@ describe('PlanCanvas 门窗事件链', () => {
 });
 
 describe('PlanCanvas 选择与编辑共用入口', () => {
+  it('关闭选择后单击和拖动只浏览画布，不选中或移动门窗', () => {
+    const h = harness('door', 'pan');
+    h.handlers.onPointerDown!(event(2000));
+    h.handlers.onPointerUp!(event(2000));
+    h.handlers.onPointerDown!(event(2000));
+    h.handlers.onPointerMove!(event(3000));
+    h.handlers.onPointerUp!(event(3000));
+    expect(h.select).not.toHaveBeenCalled();
+    expect(h.preview).not.toHaveBeenCalled();
+    expect(h.commit).not.toHaveBeenCalled();
+  });
   it('单击开口只选中对象，不产生撤销记录', () => {
     const h = harness();
     h.handlers.onPointerDown!(event(2000));

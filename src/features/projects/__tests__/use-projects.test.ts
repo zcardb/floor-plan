@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Hook 状态替身：不带 DOM、不连后端，用来验证「改过模版」计数的更新链路。
 const harness = vi.hoisted(() => ({ slots: [] as unknown[], cursor: 0, mounted: false, cleanups: [] as (() => void)[] }));
-const db = vi.hoisted(() => ({ update: vi.fn() }));
+const db = vi.hoisted(() => ({ update: vi.fn(), result: vi.fn(), insert: vi.fn() }));
 vi.mock('react', async (original) => ({
   ...(await original<typeof import('react')>()),
   useState(initial: unknown) {
@@ -42,16 +42,18 @@ vi.mock('@/lib/backend/supabase', () => ({
       signOut: async () => ({ error: null }),
     },
     from: () => ({
+      insert: db.insert,
       select: () => ({ order: () => ({ range: async () => ({ data: [], error: null }) }) }),
       update: (row: unknown) => {
         db.update(row);
-        const chain = { eq: () => chain, select: () => chain, maybeSingle: async () => ({ data: { id: 'cloud-1', revision: 1, updated_at: 'now' }, error: null }) };
+        const chain = { eq: () => chain, select: () => chain, maybeSingle: db.result };
         return chain;
       },
     }),
   },
 }));
 import { useProjects } from '../hooks/use-projects';
+import { GUEST_KEY } from '../api/guest-store';
 import { designForTemplate } from '@/lib/floor-plan/templates';
 const referenceDesign = () => designForTemplate('reference');
 
@@ -84,6 +86,8 @@ const edited = () => {
 beforeEach(() => {
   harness.cleanups.splice(0).forEach((cleanup) => cleanup());
   harness.slots = []; harness.cursor = 0; harness.mounted = false; db.update.mockReset();
+  db.result.mockReset().mockResolvedValue({ data: { id: 'cloud-1', revision: 1, updated_at: 'now' }, error: null });
+  db.insert.mockReset().mockResolvedValue({ data: null, error: null });
   vi.unstubAllGlobals(); vi.useRealTimers();
   vi.stubGlobal('localStorage', fakeStorage());
 });
@@ -111,7 +115,7 @@ describe('游客「模版已更改」计数', () => {
   });
 });
 
-describe('页面隐藏时立即保存', () => {
+describe('保存、冲突与新项目', () => {
   /** 登录状态 + 当前是云端项目：直接写入 hook 的状态槽（第 2 个 useState 是 session）。 */
   function cloudProject() {
     const page = { win: new EventTarget(), doc: Object.assign(new EventTarget(), { visibilityState: 'visible' }) };
@@ -123,6 +127,108 @@ describe('页面隐藏时立即保存', () => {
     expect(render().session).toEqual({ user: { id: 'u1' } });
     return page;
   }
+
+  it('手动保存取消待执行的防抖；网络失败不清稿，重试按原版本写入', async () => {
+    vi.useFakeTimers();
+    cloudProject();
+    const value = edited();
+    render().update(value);
+    db.result.mockRejectedValueOnce(new Error('offline'));
+    expect(await render().save()).toBe(false);
+    expect(render().status.kind).toBe('error');
+    expect(render().current()?.state).toBe(value);
+    expect(await render().save()).toBe(true);
+    await vi.runAllTimersAsync();
+    expect(db.update).toHaveBeenCalledTimes(2);
+    expect(db.update.mock.calls.map(([row]) => row.revision)).toEqual([1, 1]);
+    expect(render().status.kind).toBe('saved');
+  });
+
+  it('保存请求在途时的修改也须落盘，才可以切走', async () => {
+    vi.useFakeTimers();
+    cloudProject();
+    render().update(edited());
+    const saved = render().save();
+    const latest = { ...edited(), northAngle: 42 };
+    render().update(latest);
+    expect(await saved).toBe(true);
+    expect(db.update).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 2, state: latest }));
+    expect(render().status.kind).toBe('saved');
+  });
+
+  it('新建或恢复遇版本冲突时不切走，另存只写当前稿，不写待导入的方案', async () => {
+    vi.useFakeTimers();
+    cloudProject();
+    const original = render().active!;
+    const value = edited();
+    render().update(value);
+    db.result.mockResolvedValueOnce({ data: null, error: null });
+    expect(await render().create({ ...original, name: '外部备份' }, true)).toBe(false);
+    expect(db.insert).not.toHaveBeenCalled();
+    expect(render().status.kind).toBe('conflict');
+    const latest = { ...value, northAngle: 18 };
+    render().update(latest);
+    expect(render().status.kind).toBe('conflict');
+    db.insert.mockResolvedValueOnce({ data: null, error: new Error('offline') });
+    expect(await render().saveAsCopy()).toBe(false);
+    expect(render().current()).toMatchObject({ id: original.id, state: latest });
+    expect(await render().saveAsCopy()).toBe(true);
+    expect(db.insert).toHaveBeenLastCalledWith(expect.objectContaining({ state: latest, id: expect.not.stringMatching(/^cloud-1$/) }));
+    expect(render().current()?.id).not.toBe(original.id);
+    expect(render().status.kind).toBe('saved');
+    await vi.runAllTimersAsync();
+    expect(db.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('另存期间又做的修改仍留在原稿，不能切换到过时副本', async () => {
+    vi.useFakeTimers();
+    cloudProject();
+    render().update(edited());
+    db.result.mockResolvedValueOnce({ data: null, error: null });
+    await render().save();
+    const saveCopy = render().saveAsCopy();
+    render().update({ ...edited(), northAngle: 124 });
+    expect(await saveCopy).toBe(false);
+    expect(render().current()).toMatchObject({ id: 'cloud-1', state: { northAngle: 124 } });
+    expect(render().status.kind).toBe('conflict');
+  });
+
+  it('相同备份每次恢复到不同 ID，不继承系统标记或版本', async () => {
+    cloudProject();
+    const source = { ...render().active!, system: true, builtin: true, revision: 7 };
+    expect(await render().create(source, true)).toBe(true);
+    const first = render().current()!;
+    expect(first).toMatchObject({ revision: 0, system: false, builtin: false, cloud: true });
+    expect(await render().create(source, true)).toBe(true);
+    expect(new Set([source.id, first.id, render().current()?.id]).size).toBe(3);
+    expect(db.update).not.toHaveBeenCalled();
+    expect(db.insert).toHaveBeenCalledTimes(2);
+  });
+
+  it('游客转云端使用登录前选中的方案快照，而不是登录后重新初始化的模板', async () => {
+    const snapshot = { ...render().current()!, state: { ...edited(), northAngle: 180 } };
+    harness.slots[1] = { user: { id: 'u1' } };
+    expect(await render().saveGuestToCloud(snapshot)).toBe(true);
+    expect(db.insert).toHaveBeenCalledWith(expect.objectContaining({ state: snapshot.state }));
+    expect(render().current()?.id).not.toBe(snapshot.id);
+  });
+
+  it('本机写入失败后重试，落盘的是当前编辑而不是旧列表；失败的新建不切走', async () => {
+    const source = { ...render().current()!, state: referenceDesign() };
+    harness.slots[1] = { user: { id: 'u1' } };
+    expect(await render().create(source)).toBe(true);
+    const localId = render().current()?.id;
+    const original = localStorage.setItem;
+    localStorage.setItem = () => { throw new Error('quota'); };
+    const value = { ...edited(), northAngle: 90 };
+    render().update(value);
+    expect(render().status.kind).toBe('error');
+    expect(await render().create(source)).toBe(false);
+    expect(render().current()?.id).toBe(localId);
+    localStorage.setItem = original;
+    expect(await render().save()).toBe(true);
+    expect(JSON.parse(localStorage.getItem(GUEST_KEY)!)[0].state.northAngle).toBe(90);
+  });
 
   it('保存在等待中时派发 pagehide，会立即保存一次，不再等防抖', async () => {
     vi.useFakeTimers();

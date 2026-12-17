@@ -6,6 +6,7 @@ import { useSessions, type SessionControls } from "./use-sessions";
 import type { ConnectionState } from "../model/connection";
 import type { ChatMessage } from "../model/chat";
 import type { DesignEdit, DesignResult } from "../model/design";
+import type { ProposalReview } from "../model/preview";
 import { prepareContent } from "../model/attachments";
 import type { ReplyQuote } from "../model/protocol";
 import {
@@ -46,6 +47,7 @@ export interface CloverAgentOptions {
 }
 
 export interface CloverAgent {
+  review?: ProposalReview;
   model: string;
   setModel: (id: string) => void;
   hasOlder: boolean;

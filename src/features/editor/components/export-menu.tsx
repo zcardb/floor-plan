@@ -33,12 +33,17 @@ interface Props {
 type SaveStateInput = Pick<Props, 'status' | 'loggedIn'> & Partial<Pick<Props, 'readOnly' | 'guestDirty' | 'saving' | 'pending'>>;
 export function saveState({ status, loggedIn, readOnly, guestDirty, saving, pending }: SaveStateInput) {
   if (readOnly) return { mark: (pending ? 'busy' : 'none') as SaveMark, label: '内置模板 · 只读', action: null };
+  if (!loggedIn && status.kind === 'error') return {
+    mark: (saving || pending ? 'busy' : 'error') as SaveMark, label: status.label, action: '重试并登录保存', problem: true,
+  };
   if (!loggedIn) return guestDirty
     ? { mark: (saving || pending ? 'busy' : 'dirty') as SaveMark, label: '登录后保存到云端', action: '登录并保存' }
     : { mark: (pending ? 'busy' : 'none') as SaveMark, label: '本机已保存', action: null };
   const problem = status.kind === 'error' || status.kind === 'conflict';
   const mark: SaveMark = saving || pending || status.kind === 'saving' ? 'busy' : problem ? 'error' : status.kind === 'dirty' ? 'dirty' : 'none';
-  return { mark, label: status.label, action: status.kind === 'dirty' || status.kind === 'error' ? '立即保存' : null, problem };
+  const action = status.kind === 'conflict' ? '另存为新项目'
+    : status.kind === 'error' ? '重试保存' : status.kind === 'dirty' ? '立即保存' : null;
+  return { mark, label: status.label, action, problem };
 }
 
 /**
@@ -53,7 +58,7 @@ export function ExportMenu(p: Props) {
     { id: 'pdf', icon: FileText, label: 'PDF 矢量图' },
     { id: 'svg', icon: FileCode2, label: 'SVG 矢量图' },
     { id: 'dxf', icon: FilePenLine, label: 'DXF CAD 图纸' },
-    { id: 'json', icon: FileJson, label: 'JSON 方案文件' },
+    { id: 'json', icon: FileJson, label: 'JSON 方案备份' },
   ] as const;
   return <DropdownMenu>
     <EditorTooltip label="保存与导出">

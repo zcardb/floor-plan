@@ -2348,60 +2348,27 @@
   color: hsl(var(--foreground));
   font-size: var(--fs-control);
 }
-.visual-selection-editor[data-expanded] { width: 344px; }
-.selection-loading { display: grid; place-items: center; height: 44px; }
-.selection-property-head {
-  display: flex;
+.visual-selection-editor[data-expanded] {
+  width: max-content;
+  max-height: calc(100% - 20px);
+  flex-flow: row wrap;
   align-items: center;
-  justify-content: space-between;
-  flex: none;
-  height: 28px;
-  padding: 0 10px;
-  background: hsl(var(--secondary));
-  color: hsl(var(--muted-foreground));
-}
-.selection-property-head .visual-object-name { font-size: var(--fs-control); font-weight: 500; max-width: calc(100% - 36px); }
-.selection-property-scroll {
-  padding: 10px var(--sp-x);
-  min-height: 0;
+  gap: 3px;
+  padding: 6px;
+  border-radius: 14px;
   overflow: auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
+  font-size: var(--fs-label);
 }
-.selection-property-scroll:empty { display: none; }
-.selection-property-scroll :is(.editor-control, .editor-action, .color-picker-field) { height: var(--ctl-md); font-size: var(--fs-control); }
-.selection-property-scroll input.editor-control { font-size: var(--fs-input); }
-.selection-property-scroll .visual-size-fields { grid-template-columns: minmax(0, 1fr); gap: 6px; }
-.selection-property, .selection-property-scroll .visual-size-fields > .field-label {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 50%);
-  align-items: center;
-  gap: var(--sp-col);
-  font-size: var(--fs-title);
-  font-weight: 400;
-  color: hsl(var(--foreground));
-}
-.selection-property + div:not(:empty) { margin-top: 6px; }
-.selection-property-scroll .rotation-control-row { align-items: center; }
-.selection-property-scroll .rotation-angle-field { grid-template-columns: auto minmax(0,1fr); align-items: center; }
-.selection-property-scroll .muted-note { margin: 6px 0 0; font-size: var(--fs-meta); color: hsl(var(--muted-foreground)); }
-.selection-property-scroll .room-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: 8px; }
-.selection-property-scroll .room-metrics > div { padding: 8px; }
-.selection-property-scroll .room-metrics dd { font-size: var(--fs-title); }
-.selection-options, .selection-actions { display: flex; align-items: center; gap: 3px; flex-wrap: wrap; }
-.selection-options:empty { display: none; }
-.selection-property-scroll > div:not(:empty) + .selection-options:not(:empty) {
-  margin-top: 8px;
-  border-top: 1px solid hsl(var(--border));
-  padding-top: 6px;
-}
-.selection-actions {
+.selection-loading { display: grid; place-items: center; height: 44px; }
+.visual-selection-editor > .clover-icon-button {
   flex: none;
-  padding: 4px 10px;
-  border-block: 1px solid hsl(var(--border));
+  width: var(--ctl-md);
+  justify-content: center;
+  color: hsl(var(--foreground));
+  background: hsl(var(--secondary));
 }
-.selection-actions .visual-cost-trigger { margin-left: auto; }
-.selection-actions button[aria-label^="删除"] { color: hsl(var(--destructive)); }
+.visual-selection-editor > button[aria-label^="删除"] { color: hsl(var(--destructive)); }
 .visual-editor-drag-handle {
   cursor: grab;
   touch-action: none;
@@ -2410,8 +2377,7 @@
   color: hsl(var(--muted-foreground));
 }
 .visual-editor-drag-handle[data-dragging="true"] { cursor: grabbing; }
-.selection-property-head .visual-editor-drag-handle { width: 28px; height: 28px; padding: 3px; }
-.selection-property-head .visual-editor-drag-handle svg { transform: rotate(90deg); }
+.visual-selection-editor > .visual-editor-drag-handle { width: 26px; height: 30px; padding: 3px; }
 /* 门开向弹层：只有一两组短选项，比默认弹层更窄更紧，不占画布 */
 .door-orientation-popover { width: auto; min-width: 0; padding: 8px 10px; }
 .door-orientation-controls { display: grid; grid-template-columns: auto minmax(132px, 1fr); align-items: center; gap: 6px 10px; }
@@ -2460,8 +2426,8 @@
 .room-metrics dd small { margin-left: 3px; color: hsl(var(--muted-foreground)); font-size: var(--fs-hint); font-weight: 400; }
 .room-metrics > div:first-child { background: hsl(var(--accent)); }
 .room-metrics > div:first-child dd { color: hsl(var(--primary)); }
-.visual-selection-editor :is(.selection-options,.selection-actions) > button,
-.visual-selection-editor :is(.selection-options,.selection-actions) .editor-tooltip-trigger > button {
+.visual-selection-editor > button,
+.visual-selection-editor .editor-tooltip-trigger > button {
   display: flex;
   align-items: center;
   gap: 5px;
@@ -2475,7 +2441,7 @@
   padding: 0 8px;
   font-size: inherit;
 }
-.visual-selection-editor :is(.selection-options,.selection-actions) button:hover {
+.visual-selection-editor > button:hover {
   background: hsl(var(--accent));
 }
 /* 颜色选择（全项目唯一一套，见 ColorPicker.tsx）：触发器只有一个色块，弹层 = 常用色 + 自定义取色。 */
@@ -2733,7 +2699,17 @@
 .wall-placement-marker text { fill: hsl(var(--muted-foreground)); font-weight: 600; }
 .wall-placement-span.is-active .wall-placement-marker circle { fill: var(--plan-selection); stroke: var(--plan-selection); }
 .wall-placement-span.is-active .wall-placement-marker text { fill: hsl(var(--primary-foreground)); }
-.visual-editor-popover:has(.wall-placement) { width: 440px; }
+.selection-size-popover, .room-size-popover {
+  width: 360px;
+  max-height: min(460px, var(--radix-popover-content-available-height, calc(100dvh - 24px)));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.selection-size-popover .editor-control { height: var(--ctl-md); }
+.room-size-popover .room-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.room-size-popover .room-metrics > div { padding: 8px; }
+.room-size-popover .room-metrics dd { font-size: var(--fs-title); }
 /* 楼梯专属编辑：类别卡片 + 梯段宽 / 踏步数 + 规范推导 */
 /* 楼梯面板：内容多，限宽限高并在面板内滚动，避免盖住正在编辑的楼梯 */
 .stair-popover { width: 360px; max-height: min(72vh, 520px, var(--radix-popover-content-available-height, 72vh)); overflow-y: auto; overscroll-behavior: contain; }
@@ -2774,7 +2750,6 @@
 .visual-editor-popover .stair-warning { display: flex; align-items: flex-start; gap: 6px; margin: 6px 0 0; color: hsl(var(--destructive)); }
 .stair-warning svg { flex: 0 0 auto; margin-top: 3px; }
 /* 房间逐边尺寸：工具条弹层为「左预览 + 右输入」，属性面板只读标注边长 */
-.room-size-popover { width: 456px; }
 .room-sides { display: grid; grid-template-columns: minmax(0, 1fr) 168px; gap: 12px; align-items: start; }
 .room-sides-preview { display: grid; gap: 8px; min-width: 0; }
 .room-sides-diagram {
@@ -3284,7 +3259,7 @@ button.room-cost-row:hover {
   font-size: 10px;
 }
 @media (max-width: 600px) {
-  .visual-selection-editor :is(.selection-options,.selection-actions) > button,
+  .visual-selection-editor > button,
   .visual-selection-editor .wall-options-trigger {
     min-height: 34px;
   }
@@ -3713,7 +3688,7 @@ button.room-cost-row:hover {
 .project-menu { width:min(196px,calc(100vw - 24px)); }
 /* 切换项目二级菜单：名称 + 日期 + 当前勾选，项目本身的重命名 / 删除只留在项目管理页。 */
 .project-switch-menu { width:min(300px,calc(100vw - 24px)); padding:6px; }
-.project-menu-list { max-height:min(360px,calc(var(--radix-dropdown-menu-content-available-height) - 40px)); overflow-y:auto; overscroll-behavior:contain; scrollbar-width:thin; }
+.project-menu-list { max-height:min(calc(8 * var(--ctl-md)),calc(var(--radix-dropdown-menu-content-available-height) - 40px)); overflow-y:auto; overscroll-behavior:contain; scrollbar-width:thin; }
 .project-menu-option { display:grid; grid-template-columns:minmax(0,1fr) auto 16px; gap:12px; min-height:var(--ctl-md); }
 .project-menu-option[aria-current="true"] { font-weight:600; }
 .project-menu-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -4742,6 +4717,18 @@ svg.material-thumb { display: block; }
 .workbench.has-clover > .main-toolbar { grid-column: 2 / -1; grid-row: 1; min-width: 0; }
 .workbench.has-clover > .stage { grid-column: 2; }
 .workbench.has-clover > .side-panel { grid-column: 3; }
+.workbench[data-reviewing] .toolbar-scroll > :not(.view-switch),
+.workbench[data-reviewing] .main-toolbar > .project-menu-trigger,
+.workbench[data-reviewing] .canvas-rail { display: none; }
+.proposal-review .review-caption { font-size: var(--fs-control); color: hsl(var(--muted-foreground)); }
+.proposal-review .panel-segmented { width: auto; }
+.proposal-review .panel-segmented button { padding-inline: 10px; }
+@media (max-width: 620px) {
+  .proposal-review .review-caption { display: none; }
+  .proposal-review .panel-segmented button { padding-inline: 5px; }
+  .proposal-review > button { padding-inline: 8px; }
+  .workbench[data-reviewing] .main-toolbar { gap: 2px; padding-inline: 4px; }
+}
 .clover-expand {
   position: relative;
   display: grid;
@@ -4889,5 +4876,4 @@ svg.material-thumb { display: block; }
 @media (max-width: 600px) {
   .comment-mode-hint { left: var(--sp-row); top: var(--sp-row); bottom: auto; transform: none; padding-block: 4px; }
   .comment-mode-hint .clover-link-button { min-height: 34px; }
-  .stage:has(.visual-selection-editor[data-expanded]) :is(.canvas-rail, .canvas-zoom) { visibility: hidden; }
 }

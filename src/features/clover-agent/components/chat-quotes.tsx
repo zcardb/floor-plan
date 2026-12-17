@@ -1,12 +1,15 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { MessageSquarePlus, Quote, X } from "lucide-react";
+import { Textarea } from "@/components/ui/textarea";
 import { notify } from "@/lib/notify";
 import type { ReplyQuote } from "../model/protocol";
 import { ChatButton } from "./chat-controls";
 import "./chat-quotes.css";
 
-type Excerpt = Pick<ReplyQuote, "messageId" | "text"> & { range: Range; viewport: Element };
+type Excerpt = Pick<ReplyQuote, "messageId" | "text"> & {
+  range: Range; viewport: Element; anchor: DOMRect; editing: boolean;
+};
 
 function selectedExcerpt(): Excerpt | null {
   const selection = document.getSelection();
@@ -20,54 +23,75 @@ function selectedExcerpt(): Excerpt | null {
   const viewport = markdown?.closest(".clover-messages");
   if (!messageId || !viewport) return null;
   const text = selection.toString().trim();
-  return text ? { messageId, text, range, viewport } : null;
+  return text ? {
+    messageId, text, viewport, range: range.cloneRange(), anchor: range.getBoundingClientRect(), editing: false,
+  } : null;
 }
 
-function placeButton(button: HTMLButtonElement, { range, viewport }: Excerpt) {
+function positionPopup(el: HTMLDivElement, { range, viewport, editing, anchor }: Excerpt) {
   const bounds = viewport.getBoundingClientRect();
+  const screen = window.visualViewport;
+  const gap = 6;
+  const left = Math.max(bounds.left, screen?.offsetLeft ?? 0) + gap;
+  const right = Math.min(bounds.right, screen ? screen.offsetLeft + screen.width : window.innerWidth) - gap;
+  const top = (screen?.offsetTop ?? 0) + gap;
+  const bottom = (screen ? screen.offsetTop + screen.height : window.innerHeight) - gap;
   const lines = Array.from(range.getClientRects()).filter(rect => rect.width && rect.height &&
     rect.top < bounds.bottom && rect.bottom > bounds.top && rect.left < bounds.right && rect.right > bounds.left);
-  const first = lines[0];
-  const last = lines[lines.length - 1];
-  button.hidden = !first;
-  if (!first) return;
-  const gap = 6;
-  const { offsetWidth: width, offsetHeight: height } = button;
+  // 输入时移动端软键盘可能把原文推出可视区，保留评论框和已输入的内容。
+  el.hidden = !editing && !lines.length;
+  if (el.hidden) return;
+  const first = lines[0] ?? anchor;
+  const last = lines[lines.length - 1] ?? anchor;
+  el.style.maxWidth = `${Math.max(0, right - left)}px`;
+  el.style.maxHeight = `${Math.max(0, bottom - top)}px`;
+  const { offsetWidth: width, offsetHeight: height } = el;
   const above = first.top - height - gap;
   const below = last.bottom + gap;
-  const flip = above < bounds.top && below + height <= bounds.bottom;
-  const anchor = flip ? last : first;
-  const x = anchor.left + (anchor.width - width) / 2;
-  button.style.left = `${Math.max(bounds.left + gap, Math.min(x, bounds.right - width - gap))}px`;
-  button.style.top = `${Math.max(gap, Math.min(flip ? below : above, window.innerHeight - height - gap))}px`;
+  const flip = above < Math.max(top, bounds.top) && below + height <= bottom;
+  const rect = flip ? last : first;
+  const x = rect.left + (rect.width - width) / 2;
+  el.style.left = `${Math.max(left, Math.min(x, right - width))}px`;
+  el.style.top = `${Math.max(top, Math.min(flip ? below : above, bottom - height))}px`;
 }
 
-export function QuoteSelection({ onAdd }: { onAdd: (quote: ReplyQuote) => void }) {
+export function QuoteSelection({ onAdd, disabled }: { onAdd: (quote: ReplyQuote) => void; disabled?: boolean }) {
   const [excerpt, setExcerpt] = useState<Excerpt | null>(null);
-  const button = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
+  const popup = useRef<HTMLDivElement>(null);
+  const editing = !!excerpt?.editing;
+  useLayoutEffect(() => {
+    if (editing) return;
     const select = () => setExcerpt(selectedExcerpt());
     document.addEventListener("selectionchange", select);
     return () => document.removeEventListener("selectionchange", select);
-  }, []);
+  }, [editing]);
   useLayoutEffect(() => {
-    if (!excerpt || !button.current) return;
-    const el = button.current;
-    const position = () => placeButton(el, excerpt);
+    if (!excerpt || !popup.current) return;
+    const el = popup.current;
+    const position = () => positionPopup(el, excerpt);
     const dismiss = (event: PointerEvent) => {
       if (!el.contains(event.target as Node)) setExcerpt(null);
     };
     const escape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.isComposing) return;
+      if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
       event.preventDefault();
       setExcerpt(null);
     };
     position();
+    if (excerpt.editing) el.querySelector("textarea")?.focus({ preventScroll: true });
+    const resize = new ResizeObserver(position);
+    resize.observe(excerpt.viewport);
+    resize.observe(el);
+    window.visualViewport?.addEventListener("resize", position);
+    window.visualViewport?.addEventListener("scroll", position);
     document.addEventListener("pointerdown", dismiss, true);
     document.addEventListener("keydown", escape, true);
     document.addEventListener("scroll", position, true);
     window.addEventListener("resize", position);
     return () => {
+      resize.disconnect();
+      window.visualViewport?.removeEventListener("resize", position);
+      window.visualViewport?.removeEventListener("scroll", position);
       document.removeEventListener("pointerdown", dismiss, true);
       document.removeEventListener("keydown", escape, true);
       document.removeEventListener("scroll", position, true);
@@ -76,24 +100,55 @@ export function QuoteSelection({ onAdd }: { onAdd: (quote: ReplyQuote) => void }
   }, [excerpt]);
 
   if (!excerpt) return null;
-  const add = () => {
-    const { messageId, text } = excerpt;
+  const { messageId, text } = excerpt;
+  const start = () => {
+    if (disabled) return notify.fail("一条消息最多引用 10 段内容");
     if (text.length > 2000) return notify.fail("每段引用最多 2000 字，请缩短选区");
-    onAdd({ id: crypto.randomUUID(), messageId, text, comment: "" });
+    setExcerpt({ ...excerpt, editing: true });
+  };
+  const add = (comment: string) => {
+    if (disabled) return notify.fail("一条消息最多引用 10 段内容");
+    onAdd({ id: crypto.randomUUID(), messageId, text, comment });
     setExcerpt(null);
     document.getSelection()?.removeAllRanges();
   };
   return createPortal(
-    <button ref={button} type="button" className="clover-quote-add"
-      onPointerDown={event => event.preventDefault()} onClick={add}>
-      <MessageSquarePlus size={14} aria-hidden="true" />添加到会话
-    </button>,
+    <div ref={popup} className="clover-quote-popup" onKeyDown={event => event.stopPropagation()}>
+      {editing ? <QuoteEditor text={text} onConfirm={add} onCancel={() => setExcerpt(null)} /> : (
+        <button type="button" className="clover-quote-add" aria-haspopup="dialog"
+          onPointerDown={event => event.preventDefault()} onClick={start}>
+          <MessageSquarePlus size={14} aria-hidden="true" />添加到会话
+        </button>
+      )}
+    </div>,
     document.body,
   );
 }
 
 function QuoteText({ text }: { text: string }) {
   return <blockquote><Quote size={13} aria-hidden="true" /><span>{text}</span></blockquote>;
+}
+
+export function QuoteEditor({ text, onConfirm, onCancel }: {
+  text: string; onConfirm: (comment: string) => void; onCancel: () => void;
+}) {
+  const [comment, setComment] = useState("");
+  return (
+    <div className="clover-quote-editor clover-quotes" role="dialog" aria-label="引用回复">
+      <QuoteText text={text} />
+      <Textarea aria-label="引用评论" placeholder="添加评论（可选）" rows={2} maxLength={1000}
+        value={comment} onChange={event => setComment(event.target.value)}
+        onKeyDown={event => {
+          if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
+          event.preventDefault();
+          if (!event.repeat) onConfirm(comment.trim());
+        }} />
+      <div className="clover-quote-actions">
+        <button type="button" className="clover-ghost-button" onClick={onCancel}>取消</button>
+        <button type="button" className="clover-primary-button" onClick={() => onConfirm(comment.trim())}>确认添加</button>
+      </div>
+    </div>
+  );
 }
 
 export function PendingQuotes({ quotes, onChange }: {

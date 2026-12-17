@@ -92,6 +92,7 @@ import { applyDesignEdits, CloverChatColumn, CommentComposer, targetLabel, useCl
 import { library } from "@/lib/floor-plan/catalog";
 import { Library } from "./library";
 import { CostChip, CostPanel } from "@/features/costs";
+import { PanelSegmented } from "./panel-segmented";
 import { saveAccountStyle, StylePanel } from "@/features/decor-styles";
 import { PlanRailTools, SceneRailPanels, SceneRailTools } from "./rail-tools";
 import { SidePanel, type PanelKind } from "./side-panel";
@@ -362,10 +363,23 @@ export function Workbench(p: Props) {
       if (s?.kind === "room") scene.current?.flyTo(s.id);
     }, [sizeTransaction]),
     closePanels = useCallback(() => { sizeTransaction.flush(); if (isDrawerLayout()) setSidePanel(null); }, [sizeTransaction]);
-  const toggleView = async (next: "2d" | "3d") => {
-    // 无论切到哪边，竖条都回到最上面的「选择」：2D 退出绘制工具，3D 退出漫游回到可点选的视角。
+  const selectionActive = tool === "select" && (view === "2d" || sceneOptions.mode === "orbit");
+  const activateSelection = () => {
     setTool("select");
-    setSceneOptions((o) => (o.mode === "orbit" ? o : { ...o, mode: "orbit" }));
+    if (sceneOptions.mode === "walk") setSceneOptions((o) => ({ ...o, mode: "orbit" }));
+  };
+  const toggleSelection = () => {
+    if (selectionActive) {
+      sizeTransaction.flush();
+      setSelection(null);
+      setTool("pan");
+    } else {
+      activateSelection();
+    }
+    if (isDrawerLayout()) setChatOpen(false);
+  };
+  const toggleView = async (next: "2d" | "3d") => {
+    activateSelection();
     if (next === view) return;
     if (next === "2d") return lifecycle.close();
     // 先切到 3D 并显示加载遮罩，场景首帧编译完成（onReady）后再撤掉
@@ -577,6 +591,10 @@ export function Workbench(p: Props) {
         return;
       const mod = e.ctrlKey || e.metaKey,
         k = e.key.toLowerCase();
+      if (reviewing && k !== "t" && k !== "f") {
+        if (k === "escape") clover.review?.setMode(null);
+        return;
+      }
       if (mod && k === "z") {
         e.preventDefault();
         if (e.shiftKey) redo();
@@ -648,6 +666,31 @@ export function Workbench(p: Props) {
     },
   });
   const [chatOpen, setChatOpen] = useState(!isDrawerLayout());
+  const review = clover.review;
+  // 只替换画布的数据源。保存、撤销和导出始终以用户已提交的方案为准。
+  const reviewing = !!(review?.mode && review.after && !readOnly && !customOpen && !roomAi.room && !reportOpen);
+  const visibleDesign = reviewing && review.mode === "after" ? review.after : d;
+  const visiblePanel = reviewing ? null : sidePanel;
+  const chatAgent = review ? {
+    ...clover,
+    review: {
+      ...review,
+      focus(index: number) {
+        const target = review.targets[index];
+        if (!target) return;
+        review.setMode(target.removed ? "before" : "after");
+        if (isDrawerLayout()) setChatOpen(false);
+        requestAnimationFrame(() => {
+          if (view === "2d") canvas.current?.focus(target.point);
+          else if (target.roomId) scene.current?.flyTo(target.roomId);
+        });
+      },
+      setMode: (mode: typeof review.mode) => {
+        review.setMode(mode);
+        if (mode && isDrawerLayout()) setChatOpen(false);
+      },
+    },
+  } : clover;
   const openChat = () => {
     if (isDrawerLayout()) setSidePanel(null);
     setChatOpen(true);
@@ -662,6 +705,8 @@ export function Workbench(p: Props) {
   const locateComment = (id: string) => {
     const c = clover.comments.find((item) => item.id === id);
     if (!c || !c.alive) return;
+    review?.setMode(null);
+    activateSelection();
     if (isDrawerLayout()) setChatOpen(false);
     setSelection(c.target);
     if (c.anchor) {
@@ -869,7 +914,8 @@ export function Workbench(p: Props) {
           </Button>
         </WorkbenchBanner>
       )}
-    <div className={"workbench" + (sidePanel ? " has-side-panel" : "") + (chatOpen ? " has-clover" : "")}>
+    <div className={"workbench" + (visiblePanel ? " has-side-panel" : "") + (chatOpen ? " has-clover" : "")}
+      data-reviewing={reviewing || undefined}>
       <div className="main-toolbar">
         {!chatOpen && <>
           <EditorTooltip label="展开对话栏">
@@ -962,7 +1008,18 @@ export function Workbench(p: Props) {
           </DropdownMenu>
         </div>
         </div>
-        <div className="toolbar-right">
+        {reviewing ? (
+          <div className="toolbar-right proposal-review" role="group" aria-label="方案对比">
+            <span className="review-caption">预览 · {review.count} 项调整</span>
+            <PanelSegmented label="对比方案" value={review.mode} onChange={review.setMode}
+              options={[{ value: "before", label: "原方案" }, { value: "after", label: "修改后" }]} />
+            <Button size="sm" disabled={clover.connection !== "online" || clover.busy || review.mode !== "after"}
+              onClick={() => clover.confirm(review.actionId, true)}>
+              {review.removals ? "确认删除" : "应用"}
+            </Button>
+            <ToolButton iconOnly label="退出预览" shortcut="Esc" onClick={() => review.setMode(null)}><X size={16} /></ToolButton>
+          </div>
+        ) : <div className="toolbar-right">
           <EditorTooltip label="家具库">
             <button
               type="button"
@@ -994,36 +1051,32 @@ export function Workbench(p: Props) {
               <UserRound />登录
             </Button>
           )}
-        </div>
+        </div>}
       </div>
       {chatOpen && (
         <Suspense fallback={<section className="clover-column" aria-label="设计对话" aria-busy />}>
           <CloverChatColumn
             key={clover.draftKey}
             renderProjectMenu={projectMenu}
-            agent={clover}
+            agent={chatAgent}
             loggedIn={p.loggedIn}
             login={p.loggedIn ? p.login : () => { void cloudSave.run(); }}
             onCollapse={() => setChatOpen(false)}
             onLocate={locateComment}
-            onSelectObject={readOnly ? undefined : () => {
-              setTool("select");
-              if (view === "3d") setSceneOptions(o => ({ ...o, mode: "orbit" }));
-              if (isDrawerLayout()) setChatOpen(false);
-              if (selection) requestAnimationFrame(() => stage.current?.querySelector<HTMLTextAreaElement>(".comment-input-row textarea")?.focus());
-            }}
+            selectionActive={selectionActive && !reviewing}
+            onSelectObject={reviewing ? () => { review.setMode(null); activateSelection(); } : toggleSelection}
           />
         </Suspense>
       )}
       <main className="stage" ref={stage}>
         {view === "2d" ? (
           <PlanCanvas
-            readOnly={readOnly}
+            readOnly={readOnly || reviewing}
             ref={canvas}
-            design={d}
-            selection={selection}
+            design={visibleDesign}
+            selection={reviewing ? null : selection}
             select={select}
-            tool={tool}
+            tool={reviewing ? "pan" : tool}
             layers={layers}
             preview={preview}
             commit={commit}
@@ -1035,18 +1088,19 @@ export function Workbench(p: Props) {
             startWallTool={structureTools ? () => setTool('wall') : undefined}
             onDimensionSelect={openDimension}
             selectedDimension={dimensionValid ? dimensionEdit.binding : undefined}
-            commentPins={clover.pins}
+            reviewIds={reviewing ? new Set(review.targets.map(t => t.id)) : undefined}
+            commentPins={reviewing ? [] : clover.pins}
             onCommentPin={locateComment}
           />
         ) : Scene ? (
           <ErrorBoundary key={lifecycle.generation} fallback={null} onError={() => lifecycle.fail("crash")}>
           <Scene
             key={lifecycle.generation}
-            readOnly={readOnly}
+            readOnly={readOnly || reviewing}
             ref={scene}
-            design={d}
-            selection={selection}
-            select={select}
+            design={visibleDesign}
+            selection={reviewing ? null : selection}
+            select={s => { if (!reviewing && selectionActive) select(s); }}
             options={sceneOptions}
             layers={layers}
             commit={commit}
@@ -1064,7 +1118,7 @@ export function Workbench(p: Props) {
             正在加载 3D 场景…
           </div>
         )}
-        {tool !== "select" && (
+        {!reviewing && tool !== "select" && tool !== "pan" && (
           <div className="mode-hint">
             {tip}
             {tool === "wall" ? (
@@ -1126,7 +1180,7 @@ export function Workbench(p: Props) {
         )}
         {view === "2d" && <CompassRose angle={northAngle(d)} />}
         <div className="canvas-zoom">
-          <ViewMenu
+          {!reviewing && <ViewMenu
             layers={layers}
             view={view}
             onToggleLayer={(key) => {
@@ -1134,8 +1188,8 @@ export function Workbench(p: Props) {
               else setLayers((l) => ({ ...l, [key]: !l[key] }));
             }}
             onRatio={(ratio) => canvas.current?.ratio(ratio)}
-          />
-          {!readOnly && <LayoutTidyButton design={d} onTidy={tidyFurniture} />}
+          />}
+          {!readOnly && !reviewing && <LayoutTidyButton design={d} onTidy={tidyFurniture} />}
           <i />
           <EditorTooltip label="缩小" side="top">
             <button
@@ -1242,7 +1296,7 @@ export function Workbench(p: Props) {
               </CommentComposer>
             </Suspense>
           )}
-          hidden={readOnly || tool !== 'select' || (!!sidePanel && isDrawerLayout()) || (view === "3d" && sceneOptions.mode === "walk")}
+          hidden={reviewing || readOnly || tool !== 'select' || (!!sidePanel && isDrawerLayout()) || (view === "3d" && sceneOptions.mode === "walk")}
           costs={() => openPanel("cost")}
         />
         <CanvasRail
@@ -1253,6 +1307,7 @@ export function Workbench(p: Props) {
             <PlanRailTools
               tool={tool}
               setTool={setTool}
+              onSelect={toggleSelection}
               structureTools={structureTools}
               addItem={(item) => add(item)}
               onReset={resetDesign}
@@ -1261,8 +1316,10 @@ export function Workbench(p: Props) {
           ) : (
             <SceneRailTools
               mode={sceneOptions.mode}
-              onSelect={() => setSceneOptions((o) => ({ ...o, mode: "orbit" }))}
+              selectionActive={selectionActive}
+              onSelect={toggleSelection}
               onWalk={() => {
+                setTool("select");
                 setSelection(null);
                 setSceneOptions((o) => ({ ...o, mode: "walk", cut: false }));
               }}
@@ -1286,7 +1343,7 @@ export function Workbench(p: Props) {
           </div>
         )}
       </main>
-      {sidePanel && (
+      {visiblePanel && (
         <SidePanel title={PANEL_TITLES[sidePanel]} readOnly={readOnly && sidePanel !== "library"} onClose={() => { sizeTransaction.flush(); setSidePanel(null); }}>
           {sidePanel === "library" ? (
             <Library
@@ -1327,7 +1384,7 @@ export function Workbench(p: Props) {
           )}
         </SidePanel>
       )}
-      {sidePanel && (
+      {visiblePanel && (
         <button
           className="drawer-backdrop"
           aria-label="关闭侧栏"

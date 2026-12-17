@@ -28,7 +28,7 @@ export function usePagedList<T, K extends string = string>(options: PagedListOpt
   const { local = [], localCounts = {} } = options;
   const { list, total = list.length, counts } = pagedListFake.remote;
   const loaded = { items: list as T[], total: options.remote ? total : 0, counts: (options.remote ? counts : {}) as PageCounts<K> };
-  const view: PageResult<T, K> = pagedView(loaded, pagedListFake.loading && !list.length ? [] : local, localCounts, 1);
+  const view: PageResult<T, K> = pagedView(loaded, pagedListFake.loading && !list.length ? [] : local, localCounts, 1, options.pageSize);
   const noop = () => {};
   return {
     ...view,

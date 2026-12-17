@@ -1,5 +1,6 @@
 import {
   forwardRef,
+  useCallback,
   useEffect,
   useImperativeHandle,
   useRef,
@@ -18,6 +19,7 @@ import { floorMaterialOf } from "@/lib/floor-plan/floor-materials";
 import { floorSurface, floorTexture } from "../model/floor-texture";
 import { isCoarsePointer, releasePointerLock, tryPointerLock } from "@/lib/platform";
 import { createListenerRegistry } from "../model/listeners";
+import { overviewOffset, visibleRoomLabels } from "../model/overview-camera";
 import { doorOrientation } from '@/lib/floor-plan/door-orientation';
 import { doorSymbol, doorType } from '@/lib/floor-plan/door-type';
 import {
@@ -87,6 +89,7 @@ const FLY_MS = 900,
   EYE = 1.6,
   WALK_KEYS = new Set(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]);
 const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2);
+const compactLabels = (width: number) => width < 740;
 /** 漫游起点：面积最大的计入房间（通常是客厅）中心，朝向房间较长的方向。 */
 function walkStart(d: Design, roomId?: string) {
   const rooms = d.rooms.filter((r) => r.counted !== false);
@@ -135,6 +138,7 @@ interface Runtime {
   helper: THREE.BoxHelper | null;
   textures: THREE.Texture[];
   fly: Fly | null;
+  overview: "iso" | "top" | null;
   ready: boolean;
   /** 有变化待绘制：静止时不渲染，省电、不发热。 */
   needsRender: boolean;
@@ -204,7 +208,7 @@ export const Scene3D = forwardRef<SceneHandle, Props>(
       freeRef = useRef(false);
     freeRef.current = free;
     /** 鸟瞰机位：[target, position]，方向沿用当前视角方位。 */
-    const viewOf = (top = false, roomId?: string): [THREE.Vector3, THREE.Vector3] | null => {
+    const viewOf = useCallback((top = false, roomId?: string): [THREE.Vector3, THREE.Vector3] | null => {
       const r = runtime.current;
       if (!r) return null;
       const d = latest.current.design,
@@ -214,37 +218,46 @@ export const Scene3D = forwardRef<SceneHandle, Props>(
       const b = bbox(points),
         x = (b.x + b.x2) / 2000,
         z = (b.y + b.y2) / 2000,
-        size = Math.max(b.x2 - b.x, b.y2 - b.y) / 1000,
-        dist = size * (room ? 1.4 : 1.15) + 3,
         target = new THREE.Vector3(x, 0, z);
-      if (top) return [target, new THREE.Vector3(x, dist, z + 0.001)];
-      const dir = room
-        ? r.camera.position.clone().sub(r.orbit.target).setY(0)
-        : new THREE.Vector3(0.35, 0, 0.6);
+      if (!room) {
+        const thickness = d.walls.reduce((max, wall) => Math.max(max, wall.thickness), 0);
+        const offset = overviewOffset(
+          r.camera, (b.x2 - b.x + thickness) / 1000, (b.y2 - b.y + thickness) / 1000,
+          d.height / 1000 + 0.15, top,
+        );
+        // 纵屏中的大户型可能需要退到 100m 以外，避免控制器下一帧又把相机拉回。
+        r.orbit.maxDistance = Math.max(100, offset.length() * 1.1);
+        r.camera.far = Math.max(300, r.orbit.maxDistance * 1.5);
+        r.camera.updateProjectionMatrix();
+        return [target, target.clone().add(offset)];
+      }
+      const dist = Math.max(b.x2 - b.x, b.y2 - b.y) / 1000 * 1.4 + 3;
+      const dir = r.camera.position.clone().sub(r.orbit.target).setY(0);
       if (dir.lengthSq() < 0.01) dir.set(0.35, 0, 0.6);
       dir.normalize().multiplyScalar(dist * 0.7);
       return [target, new THREE.Vector3(x + dir.x, dist, z + dir.z)];
-    };
-    const pose = (top = false, roomId?: string) => {
+    }, []);
+    const pose = useCallback((top = false) => {
       const r = runtime.current,
-        view = viewOf(top, roomId);
+        view = viewOf(top);
       if (!r || !view) return;
       r.fly = null;
       r.orbit.target.copy(view[0]);
       r.camera.position.copy(view[1]);
       r.camera.lookAt(r.orbit.target);
       r.needsRender = true;
-    };
-    const fly = (top = false, roomId?: string) => {
+    }, [viewOf]);
+    const fly = useCallback((top = false, roomId?: string) => {
       const r = runtime.current,
         view = viewOf(top, roomId);
       if (!r || !view) return;
+      r.overview = roomId ? null : top ? "top" : "iso";
       r.fly = {
         t0: performance.now(),
         from: [r.orbit.target.clone(), r.camera.position.clone()],
         to: view,
       };
-    };
+    }, [viewOf]);
     const teleport = (roomId?: string) => {
       const r = runtime.current,
         start = walkStart(latest.current.design, roomId);
@@ -268,7 +281,7 @@ export const Scene3D = forwardRef<SceneHandle, Props>(
           new THREE.Plane(new THREE.Vector3(0, 1, 0), 0),
           hit,
         ) ||
-        hit.distanceTo(r.camera.position) > 100
+        hit.distanceTo(r.camera.position) > r.orbit.maxDistance
       )
         return null;
       return [hit.x * 1000, hit.z * 1000];
@@ -335,6 +348,8 @@ export const Scene3D = forwardRef<SceneHandle, Props>(
       zoom: (k) => {
         const r = runtime.current;
         if (r) {
+          r.overview = null;
+          r.fly = null;
           r.camera.position
             .sub(r.orbit.target)
             .multiplyScalar(1 / k)
@@ -425,6 +440,7 @@ export const Scene3D = forwardRef<SceneHandle, Props>(
         helper: null,
         textures: [],
         fly: null,
+        overview: "iso",
         ready: false,
         needsRender: true,
       };
@@ -451,8 +467,16 @@ export const Scene3D = forwardRef<SceneHandle, Props>(
           if (!w || !h) return;
           renderer.setSize(w, h);
           labels.setSize(w, h);
+          for (const label of labelGroup.children as CSS2DObject[]) {
+            label.element.textContent = compactLabels(w) ? label.name : label.element.title;
+          }
+          const aspectChanged = camera.aspect !== w / h;
           camera.aspect = w / h;
           camera.updateProjectionMatrix();
+          // 只重算预设全景。房间取景、手动旋转/缩放、漫游不因侧栏开关被重置。
+          if (aspectChanged && r.overview && latest.current.options.mode === "orbit") {
+            pose(r.overview === "top");
+          }
           invalidate();
         }),
       );
@@ -676,7 +700,16 @@ export const Scene3D = forwardRef<SceneHandle, Props>(
       events.on(walk, "lock", lock);
       events.on(walk, "unlock", unlock);
       events.on(walk, "change", invalidate);
-      events.on(orbit, "change", invalidate);
+      let interacting = false;
+      events.on(orbit, "start", () => { interacting = true; });
+      events.on(orbit, "end", () => { interacting = false; });
+      events.on(orbit, "change", () => {
+        if (interacting) {
+          r.overview = null;
+          r.fly = null;
+        }
+        invalidate();
+      });
       const blocked = (x: number, z: number) => {
         const p: Point = [x * 1000, z * 1000],
           d = latest.current.design;
@@ -837,6 +870,12 @@ export const Scene3D = forwardRef<SceneHandle, Props>(
         updateAnchor();
         renderer.render(scene, camera);
         labels.render(scene, camera);
+        if (latest.current.layers.labels && latest.current.options.mode === "orbit") {
+          // CSS2D 投影后统一读实际字号和边界，再批量写 visibility，避免逐项交错触发布局。
+          const nodes = (labelGroup.children as CSS2DObject[]).map(label => label.element);
+          const visible = visibleRoomLabels(nodes.map(node => node.getBoundingClientRect()), el.getBoundingClientRect());
+          nodes.forEach((node, i) => { node.style.visibility = visible[i] ? "" : "hidden"; });
+        }
       });
       const loop = (time: number) => {
         if (stopped) return;
@@ -877,7 +916,7 @@ export const Scene3D = forwardRef<SceneHandle, Props>(
         labels.domElement.remove();
         runtime.current = null;
       };
-    }, []);
+    }, [pose]);
     useEffect(() => {
       const r = runtime.current;
       if (!r) return;
@@ -939,8 +978,12 @@ export const Scene3D = forwardRef<SceneHandle, Props>(
         const p = center(room),
           label = document.createElement("div");
         label.className = "scene-room-label";
-        label.textContent = room.name + " " + area(room).toFixed(1) + "m²";
+        const size = area(room);
+        label.title = room.name + " " + size.toFixed(1) + "m²";
+        label.textContent = compactLabels(r.renderer.domElement.clientWidth) ? room.name : label.title;
         const lo = new CSS2DObject(label);
+        lo.name = room.name;
+        lo.userData.area = size;
         lo.position.set(p[0] / 1000, H + 0.15, p[1] / 1000);
         lo.visible =
           latest.current.layers.labels &&
@@ -948,6 +991,7 @@ export const Scene3D = forwardRef<SceneHandle, Props>(
           room.counted !== false;
         r.labelGroup.add(lo);
       }
+      r.labelGroup.children.sort((a, b) => b.userData.area - a.userData.area);
       // 吸顶灯：灯一直在场景里，昼夜切换只改强度（见 applyLighting），所以这里不依赖 night
       r.lamps.add(...buildRoomLamps(roomLamps(d.rooms, ceiling, H), latest.current.options.night));
       // 大地面跟着户型走，画得离原点再远也铺得满
@@ -1160,7 +1204,7 @@ export const Scene3D = forwardRef<SceneHandle, Props>(
         fly();
       }
       r.needsRender = true;
-    }, [props.options.mode]);
+    }, [props.options.mode, fly]);
     // 必须放在所有构建 effect 之后：首帧前异步编译着色器，避免切到 3D 时主线程长时间卡死
     useEffect(() => {
       const r = runtime.current;

@@ -9,7 +9,7 @@ import { useProjectCreation } from '../hooks/use-project-creation';
 import { Logo } from '@/components/logo/logo';
 import { ListLoadMore } from '@/components/list-load-more/list-load-more';
 import { usePagedList } from '@/hooks/use-paged-list';
-import type { PageSource } from '@/lib/paging';
+import { MENU_PAGE_SIZE, type PageSource } from '@/lib/paging';
 import type { ProjectSummary } from '../hooks/use-projects';
 import type { Project } from '@/lib/floor-plan/types';
 
@@ -41,11 +41,13 @@ interface Props extends ProjectNavigation {
 const shortDate = (iso: string) => new Date(iso).toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' });
 
 /**
- * 「切换项目」子菜单里的项目列表（统一分页，一页 20 个，滚到底加载下一页）。
+ * 「切换项目」子菜单里的项目列表（紧凑分页，滚到底加载下一页）。
  * 子菜单展开时才挂载，所以每次展开读到的都是最新的云端项目，没展开就不发请求。
  */
 export function ProjectSwitchList({ p, pending, onPick }: { p: Props; pending: string | null; onPick: (row: ProjectSummary) => void }) {
-  const list = usePagedList<ProjectSummary>({ remote: p.cloudProjects ?? null, local: p.localProjects, key: 'switch' });
+  const list = usePagedList<ProjectSummary>({
+    remote: p.cloudProjects ?? null, local: p.localProjects, key: 'switch', pageSize: MENU_PAGE_SIZE,
+  });
   return <div className="project-menu-list" role="group" aria-label={p.loggedIn ? '项目列表' : '内置模板'}>
     {list.list.map(row => {
       const current = row.id === p.project.id || (!p.loggedIn && row.templateId === p.project.templateId);

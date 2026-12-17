@@ -104,7 +104,7 @@ features/<名>/
 **前端**：
 
 - 契约类型在 `@/lib/paging`（`PageRequest`、`PageResult`、`PageSource`、`PAGE_SIZE = 20`）；调用函数用 `@/lib/backend` 的 `readPage(fn, args, request)`，各 Feature 在自己的 `api/` 里包一层（如 `projectPage`、`accountItemPage`、`accountStylePage`、`assistantPage`）；
-- 页面状态只用 `@/hooks/use-paged-list`（首屏 20 条，滚动到底加载下一页：第 2 页 21–40、第 3 页 41–60……），列表底部放 `ListLoadMore`；
+- 页面状态只用 `@/hooks/use-paged-list`，列表底部放 `ListLoadMore`。整页和侧栏默认 20 条；会话历史、项目切换、账号库导入传入 `MENU_PAGE_SIZE`（10 条），滚至哨兵才请求下一页，不提前加载。会话列表与单个会话内的 WebSocket 历史不同，后者按完整对话轮次向上翻页；
 - 组件测试用 `@/hooks/use-paged-list.testing` 替身，接口测试用 `@/lib/backend/connection.testing` 替身；
 - 只供下拉选择的小集合（新建风格的起点、AI 引擎）不分页。
 

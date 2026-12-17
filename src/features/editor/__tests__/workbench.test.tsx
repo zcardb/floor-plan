@@ -12,6 +12,7 @@ vi.mock('react', async original => ({
   },
   useEffect: (effect: () => unknown) => { state.effects.push(effect); },
   useCallback: (callback: unknown) => callback,
+  useMemo: (compute: () => unknown) => compute(),
   useRef: (value: unknown) => ({ current: value }),
 }));
 vi.mock('@/components/ui/confirm-dialog', () => ({ useConfirm: () => state.confirm }));
@@ -202,7 +203,8 @@ describe('2D 常用工具与顶部工具栏', () => {
     const railButtons = () => tools(render()).filter(node => node.type === RailButton);
     expect(railLabels(tools(render()))).toEqual(['选择', '墙体', '门', '窗']);
     expect(railWall(render()).length).toBeGreaterThan(0);
-    for (const [label, tool] of [['选择', 'select'], ['门', 'door'], ['窗', 'window']] as const) {
+    expect(railButtons().find(node => node.props.label === '选择')!.props.active).toBe(true);
+    for (const [label, tool] of [['门', 'door'], ['窗', 'window'], ['选择', 'select']] as const) {
       const button = railButtons().find(node => node.props.label === label)!;
       (button.props.onClick as () => void)();
       expect(state.values[1]).toBe(tool);
@@ -588,6 +590,7 @@ describe('左侧对话栏与评论', () => {
       expect(column()).toBeUndefined();
       const entry = render().find(n => n.props['aria-label'] === '展开对话栏')!;
       (entry.props.onClick as () => void)();
+      state.values[1] = 'pan';
       (column()!.props.onSelectObject as () => void)();
       expect(column()).toBeUndefined();
       const composer = () => anchoredComposer()!;
@@ -623,9 +626,30 @@ describe('左侧对话栏与评论', () => {
     const root = tree.find(n => n.props.className === 'workbench has-clover')!;
     expect(root).toBeTruthy();
   });
-  it('左栏评论入口激活选择，不提供独立评论模式', () => {
+  it.each(['2d', '3d'])('%s 左栏与竖条共用选择开关，关闭时清除选区，再点恢复', view => {
+    state.values[2] = { ...initialSceneState, view };
+    state.values[0] = { kind: 'room', id: state.design!.rooms[0].id };
+    const buttons = (active: boolean) => {
+      const tree = render();
+      const column = tree.find(n => n.type === CloverChatColumn)!;
+      const right = tools(tree).find(n => n.type === RailButton && n.props.label === '选择')!;
+      expect(column.props.selectionActive).toBe(active);
+      expect(right.props.active).toBe(active);
+      expect(column.props.onSelectObject).toBe(right.props.onClick);
+      return { left: column.props.onSelectObject as () => void, right: right.props.onClick as () => void };
+    };
+    buttons(true).left();
+    expect(state.values[0]).toBeNull();
+    expect(state.values[1]).toBe('pan');
+    buttons(false).right();
+    buttons(true).right();
+    buttons(false).left();
+    buttons(true);
+  });
+  it('左栏选择入口退出绘制工具，不提供独立评论模式', () => {
     state.values[1] = 'door';
     const column = render().find(n => n.type === CloverChatColumn)!;
+    expect(column.props.selectionActive).toBe(false);
     (column.props.onSelectObject as () => void)();
     expect(render().find(n => n.type === PlanCanvas)!.props.tool).toBe('select');
     expect(railLabels(tools(render()))).not.toContain('评论');

@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type HTMLAttributes, type ReactNode } from "react";
 import {
-  ArrowUp, Check, ChevronDown, ImagePlus, Loader2, MapPin, MessageSquarePlus, PanelLeftClose, Plus, RefreshCw, SlidersHorizontal, Square, X,
+  ArrowUp, Check, ChevronDown, ImagePlus, Loader2, MapPin, MousePointer2, PanelLeftClose, Plus, RefreshCw, SlidersHorizontal, Square, X,
 } from "lucide-react";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger,
@@ -53,6 +53,7 @@ export interface CloverChatColumnProps {
   login: () => void;
   onCollapse?: () => void;
   onLocate?: (commentId: string) => void;
+  selectionActive?: boolean;
   onSelectObject?: () => void;
 }
 
@@ -231,8 +232,7 @@ export function CloverChatColumn(props: CloverChatColumnProps) {
         update({ text: text.trim() ? `${text}\n${suggestion}` : suggestion });
         input.current?.focus();
       }} />
-      {!sending && <QuoteSelection onAdd={quote => {
-        if (quotes.length >= 10) return notify.fail("一条消息最多引用 10 段内容");
+      {!sending && <QuoteSelection disabled={quotes.length >= 10} onAdd={quote => {
         update({ quotes: [...quotes, quote] });
       }} />}
       <footer className="clover-footer">
@@ -261,8 +261,9 @@ export function CloverChatColumn(props: CloverChatColumnProps) {
           <div className="clover-composer-bar">
             <AddImages add={addImages} disabled={full} hint={full ? imageLimit : undefined} />
             {props.onSelectObject && (
-              <ChatButton label="评论" hint="选择画布对象" className="clover-comment-toggle" onClick={props.onSelectObject}>
-                <MessageSquarePlus size={15} /><span>评论</span>
+              <ChatButton label="选择" hint={props.selectionActive ? "关闭选择" : "开启选择"}
+                className="clover-select-tool" aria-pressed={!!props.selectionActive} onClick={props.onSelectObject}>
+                <MousePointer2 size={16} strokeWidth={1.75} /><span>选择</span>
               </ChatButton>
             )}
             <ModelMenu agent={agent} disabled={busy || sending || agent.sessions.loading} />
@@ -298,8 +299,8 @@ interface CommentComposerProps {
 
 export function CommentComposer({ agent, inline, onStart, onEdit, onCancel, onConfirm, children }: CommentComposerProps) {
   const { draft, pending, composerDraft } = agent;
-  const input = useGrowingInput(draft?.text ?? "");
   const expanded = !!children;
+  const input = useGrowingInput(expanded ? "" : draft?.text ?? "");
   const images = draft?.images ?? [];
   const available = CHAT_LIMITS.maxImages - pending.reduce((n, c) => n + c.images.length, composerDraft.files.length);
   const remaining = Math.max(0, available - images.length);
@@ -336,6 +337,15 @@ export function CommentComposer({ agent, inline, onStart, onEdit, onCancel, onCo
     onConfirm?.();
   };
   const cancel = () => { agent.cancelDraft(); onCancel?.(); };
+  const toggle = onEdit && (
+    <ChatButton label={expanded ? "收起编辑" : "展开编辑"} aria-expanded={expanded} onClick={onEdit}>
+      <SlidersHorizontal size={16} />
+    </ChatButton>
+  );
+
+  // 展开时原位切换到操作条；草稿和附图仍由同一会话持有。
+  if (expanded) return <>{toggle}{children}</>;
+
   const actions = (
     <>
       <AddImages add={addImages} disabled={!remaining || full}
@@ -351,13 +361,9 @@ export function CommentComposer({ agent, inline, onStart, onEdit, onCancel, onCo
   return (
     <div className="comment-composer" role="group" aria-label={draft ? `添加评论：${draft.targetLabel}` : "添加评论"}>
       <div className="comment-input-row" {...handlers}>
-        {onEdit && (
-          <ChatButton label={expanded ? "收起编辑" : "展开编辑"} aria-expanded={expanded} onClick={onEdit}>
-            <SlidersHorizontal size={16} />
-          </ChatButton>
-        )}
+        {toggle}
         <textarea ref={input} aria-label="评论内容" rows={1} value={draft?.text ?? ""}
-          placeholder={expanded ? "描述这些更改…" : "添加评论…"} maxLength={COMMENT_LIMITS.maxTextLength}
+          placeholder="添加评论…" maxLength={COMMENT_LIMITS.maxTextLength}
           onFocus={() => { if (!draft) onStart?.(); }}
           onChange={e => change(e.target.value)}
           onKeyDown={e => {
@@ -365,20 +371,13 @@ export function CommentComposer({ agent, inline, onStart, onEdit, onCancel, onCo
             if (e.key === "Escape") { e.stopPropagation(); cancel(); }
             if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); confirm(); }
           }} />
-        {!expanded && actions}
+        {actions}
         {dragging && <DropHint />}
       </div>
       {images.length > 0 && <div className="clover-attachments">
         <Images images={images} onRemove={index => agent.removeDraftImage(images[index].id)} />
       </div>}
       {problem && <p role="alert" className="clover-problem">{problem}</p>}
-      {children}
-      {expanded && (
-        <div className="comment-input-actions">
-          <button type="button" aria-label="取消评论" onClick={cancel}>取消</button>
-          {actions}
-        </div>
-      )}
     </div>
   );
 }

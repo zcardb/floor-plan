@@ -3,6 +3,7 @@ import { Check, CirclePlus, Loader2, Pencil, Search, X } from "lucide-react";
 import { ListLoadMore } from "@/components/list-load-more/list-load-more";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { usePagedList } from "@/hooks/use-paged-list";
+import { MENU_PAGE_SIZE } from "@/lib/paging";
 import type { SessionControls } from "../hooks/use-sessions";
 import { ChatButton } from "./chat-controls";
 
@@ -12,10 +13,14 @@ type Session = NonNullable<SessionControls["current"]>;
 export function SessionList({ sessions, reason }: ActionProps) {
   const [query, setQuery] = useState("");
   const search = useDebouncedValue(query.trim());
+  const listKey = `${sessions.version}:${search}`;
   const pages = usePagedList<Session>({
     remote: sessions.current ? request => sessions.source(request, search) : null,
-    key: `${sessions.version}:${search}`,
+    key: listKey,
+    pageSize: MENU_PAGE_SIZE,
   });
+  // 搜索防抖与首屏重读期间不展示旧结果，避免选错会话或触发上一轮分页。
+  const loading = pages.loading || query.trim() !== search;
   const [edit, setEdit] = useState<Session | null>(null);
   const [saving, setSaving] = useState(false);
   const save = async () => {
@@ -36,12 +41,14 @@ export function SessionList({ sessions, reason }: ActionProps) {
       <h3>会话历史</h3>
       <label className="clover-session-search">
         <Search size={15} />
-        <input type="search" maxLength={60} disabled={!sessions.current} value={query} placeholder="搜索历史对话" aria-label="搜索历史对话" onChange={e => setQuery(e.target.value)} />
+        <input type="search" maxLength={60} disabled={!sessions.current || saving} value={query}
+          placeholder="搜索历史对话" aria-label="搜索历史对话"
+          onChange={e => { setQuery(e.target.value); setEdit(null); }} />
       </label>
       {reason && !saving && <p role="status">{reason}</p>}
-      <div className="clover-session-scroll" key={search}>
-        <ul aria-label="对话列表" aria-busy={pages.loading}>
-          {pages.list.map(item => (
+      <div className="clover-session-scroll" key={listKey}>
+        <ul aria-label="对话列表" aria-busy={loading || pages.loadingMore}>
+          {!loading && pages.list.map(item => (
             <li key={item.id}>
               {edit?.id === item.id ? (
                 <>
@@ -61,7 +68,7 @@ export function SessionList({ sessions, reason }: ActionProps) {
               ) : (
                 <>
                   <button type="button" aria-current={sessions.current?.id === item.id || undefined} title={item.title}
-                    disabled={saving || pages.loading || !!reason} onClick={() => {
+                    disabled={saving || !!reason} onClick={() => {
                       if (sessions.current?.id !== item.id) sessions.open(item.id);
                     }}>
                     <span>{item.title}</span>
@@ -75,10 +82,12 @@ export function SessionList({ sessions, reason }: ActionProps) {
             </li>
           ))}
         </ul>
-        {pages.loading && <p role="status"><Loader2 size={15} className="animate-spin" />加载对话中…</p>}
-        {!reason && !pages.loading && !pages.error && !pages.list.length && <p>{search ? "没有匹配的对话" : "暂无对话"}</p>}
-        {pages.error ? (
+        {loading ? (
+          <p role="status"><Loader2 size={15} className="animate-spin" />加载对话中…</p>
+        ) : pages.error ? (
           <p role="alert">读取对话失败<button type="button" className="clover-link-button" onClick={pages.reload}>重试</button></p>
+        ) : !reason && !pages.list.length ? (
+          <p>{search ? "没有匹配的对话" : "暂无对话"}</p>
         ) : <ListLoadMore list={pages} />}
       </div>
     </div>

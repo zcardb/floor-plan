@@ -66,7 +66,12 @@ async function model(req, res, body) {
   if (res.destroyed) return;
   const room = input.snapshot?.rooms?.[0];
   const rename = prompt.includes("改名") && room?.id;
-  const reply = rename
+  const fridge = input.snapshot?.furniture?.find(f => f.type === "fridge");
+  const kitchen = input.snapshot?.rooms?.find(r => r.name === "厨房");
+  const move = prompt.includes("冰箱") && fridge && kitchen;
+  const reply = move
+    ? "已生成冰箱移入厨房的候选方案，等待画布校验。"
+    : rename
     ? "建议把这个房间改为**阅读室**。确认后，新的名称会显示在平面图上。"
     : [
         "建议把**阅读区**安排在窗边，保留从门口到窗前的通道。",
@@ -81,8 +86,12 @@ async function model(req, res, body) {
     send({ content: chunk });
     await delay(65);
   }
-  if (rename) {
-    const edits = [{ kind: "room", id: room.id, name: "阅读室" }];
+  if (move || rename) {
+    const compact = prompt.includes("小冰箱");
+    const edits = move
+      ? [{ kind: "furniture", id: fridge.id, roomId: kitchen.id, w: compact ? 400 : 600,
+          d: compact ? 450 : 600, height: compact ? 1250 : 1750 }]
+      : [{ kind: "room", id: room.id, name: "阅读室" }];
     send({ tool_calls: [{ index: 0, function: { name: "propose_edits", arguments: JSON.stringify({ edits }) } }] });
   }
   res.end("data: [DONE]\n\n");

@@ -18,6 +18,7 @@
 ## 规则
 
 - 家具管理页列表用 `interior_library_page`，以 `p_exclude_keys = BUILTIN_IDS` 排除内置家具的覆盖行，覆盖行另外按 `catalog_id` 读取；排序为自建在前、内置在后。
+- 编辑器「新建家具 → 账号家具库」仍使用已读入的账号库，地面、墙面、屋面、吊顶、门窗和家具按原顺序合并，每页显示 10 款（`MENU_PAGE_SIZE`），分组标题显示该组总数。只用弹窗滚动区和一个 `ListLoadMore`，家具列表不再独立滚动。
 - 家具详情左侧视觉区：软装有 2D / 3D 切换（硬装只有 2D）。3D 是 `scene-3d` 的 `FurnitureModelPreview` 实时模型，可拖动旋转，跟随表单里的尺寸与颜色实时预览。
 - 「AI 调整」跟随当前视角：2D 更换俯视图（写 `imageUrl`），3D 生成简易 3D 模型（写 `model3d`，项目 3D 场景同样使用）；3D 没有可参考的图片时，用实时模型截图当默认参考图。经 `ai-design` 的公开入口（`FurnitureAiDialog`、`useFurnitureImage`）。
 - 材料采购编辑复用 `costs` 的 `MaterialProcurementEditor`。

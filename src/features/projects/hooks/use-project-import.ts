@@ -25,7 +25,10 @@ export function useProjectImport(projects: Pick<ReturnType<typeof useProjects>, 
     try {
       const imported = await parseDesignFile(selected);
       if (imported.kind === 'dxf') setDrawing({ source: imported.source, name: imported.name });
-      else await importDesign(imported.design, imported.name);
+      else {
+        const name = /\.json$/i.test(selected.name) ? imported.name.slice(0, 93) + ' · 恢复副本' : imported.name;
+        await importDesign(imported.design, name);
+      }
     } catch (error) {
       notify.fail('导入失败：' + (error instanceof Error ? error.message : '文件无法读取'));
     }

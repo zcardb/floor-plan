@@ -100,10 +100,10 @@ describe('ProjectMenu', () => {
     expect(state.values[0]).toBe('b');
     expect(options(menu().tree).every(n => n.props.disabled === !n.props['aria-current'])).toBe(true);
   });
-  it('项目列表统一分页：一次显示 20 个，底部是滚动加载的哨兵', () => {
+  it('切换项目使用紧凑分页：一次显示 10 个，底部是滚动加载的哨兵', () => {
     const many = Array.from({ length: 25 }, (_, i) => row('p' + i, '项目' + i));
     const { tree } = menu({ localProjects: [current, ...many] });
-    expect(options(tree)).toHaveLength(20);
+    expect(options(tree)).toHaveLength(10);
     const more = tree.find(n => n.type === ListLoadMore)!;
     expect((more.props.list as { pagination: { total: number } }).pagination.total).toBe(26);
     // 云端项目由列表接口提供，排在本机方案与模板之前
@@ -169,7 +169,8 @@ describe('ProjectMenu', () => {
     const actions = { blank: vi.fn(), ai: vi.fn(), importFile: vi.fn() };
     const tree = nodes(CreateProjectMenuItems({ actions }));
     const labels = createOptions(tree).map(n => n.props.title);
-    expect(labels).toEqual(['手动创建', 'AI 创建…', '导入 DXF 图纸…']);
+    expect(labels).toEqual(['手动创建', 'AI 创建…', '导入图纸或恢复备份…']);
+    expect(createOptions(tree)[2].props.hint).toContain('JSON 备份');
     expect(createOptions(tree).every(n => typeof n.props.hint === 'string' && n.props.hint)).toBe(true);
     expect(tree.some(n => n.type === SoftwareSoonItem && n.props.label === '从其他软件导入')).toBe(true);
     createOptions(tree).forEach(n => (n.props.onSelect as () => void)());
@@ -253,7 +254,7 @@ describe('ExportMenu 保存状态与导出', () => {
     const status = tree.find(n => n.props.className?.toString().startsWith('save-menu-status'))!;
     expect(text(status.props.children as ReactNode)).toContain('云端已保存');
     const formats = items(tree).slice(0, 5);
-    expect(formats.map(n => text(n.props.children as ReactNode))).toEqual(['PNG 平面图', 'PDF 矢量图', 'SVG 矢量图', 'DXF CAD 图纸', 'JSON 方案文件']);
+    expect(formats.map(n => text(n.props.children as ReactNode))).toEqual(['PNG 平面图', 'PDF 矢量图', 'SVG 矢量图', 'DXF CAD 图纸', 'JSON 方案备份']);
     formats.forEach(n => (n.props.onSelect as () => void)());
     expect(onExport.mock.calls.map(c => c[0])).toEqual(['png', 'pdf', 'svg', 'dxf', 'json']);
     expect(tree.some(n => n.type === SoftwareSoonItem && n.props.label === '导出到其他软件')).toBe(true);
@@ -273,8 +274,9 @@ describe('ExportMenu 保存状态与导出', () => {
   it('状态标记：已保存无标记、待保存带小圆点与「立即保存」、失败用错误色、导出中转圈', () => {
     expect(saveState({ status: { kind: 'saved', label: '云端已保存' }, loggedIn: true })).toEqual({ mark: 'none', label: '云端已保存', action: null, problem: false });
     expect(saveState({ status: { kind: 'dirty', label: '有待保存更改' }, loggedIn: true })).toEqual({ mark: 'dirty', label: '有待保存更改', action: '立即保存', problem: false });
-    expect(saveState({ status: { kind: 'error', label: '云端保存失败' }, loggedIn: true })).toMatchObject({ mark: 'error', action: '立即保存', problem: true });
-    expect(saveState({ status: { kind: 'conflict', label: '版本冲突，请另存' }, loggedIn: true }).mark).toBe('error');
+    expect(saveState({ status: { kind: 'error', label: '云端保存失败' }, loggedIn: true })).toMatchObject({ mark: 'error', action: '重试保存', problem: true });
+    expect(saveState({ status: { kind: 'conflict', label: '版本冲突，请另存' }, loggedIn: true })).toMatchObject({ mark: 'error', action: '另存为新项目', problem: true });
+    expect(saveState({ status: { kind: 'error', label: '本机保存失败' }, loggedIn: false })).toMatchObject({ mark: 'error', label: '本机保存失败', problem: true });
     expect(saveState({ status: { kind: 'saved', label: '本机已保存' }, loggedIn: false, guestDirty: true }).mark).toBe('dirty');
     expect(saveState({ status: { kind: 'dirty', label: '有待保存更改' }, loggedIn: true, saving: true }).mark).toBe('busy');
     expect(saveState({ status: { kind: 'saved', label: '' }, loggedIn: true, pending: true }).mark).toBe('busy');

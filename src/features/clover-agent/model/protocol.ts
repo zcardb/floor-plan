@@ -28,13 +28,15 @@ export type ClientMessage =
   | { v: 1; type: "hello"; projectId: string; lastSeq: number }
   | { v: 1; type: "user_message"; clientId: string; text: string; comments: CommentPayload[]; images?: string[]; quotes?: ReplyQuote[]; designRevision: number; snapshot?: unknown; model?: string }
   | { v: 1; type: "history"; before: number }
-  | { v: 1; type: "confirm_action"; actionId: string; approved: boolean; message: string }
+  | { v: 1; type: "claim_action"; actionId: string; claimId: string }
+  | { v: 1; type: "confirm_action"; actionId: string; claimId?: string; approved: boolean; message: string }
   | { v: typeof PROTOCOL_VERSION; type: "resolve_comment"; commentId: string }
   | { v: typeof PROTOCOL_VERSION; type: "cancel"; turnId?: string };
 
 export type ToolStatus = "running" | "succeeded" | "failed";
 
 export type ServerMessage =
+  | { v: 1; type: "claim_result"; seq: 0; actionId: string; claimId: string; granted: boolean }
   | { v: 1; type: "rejected"; turnId: string; message: string; seq: 0 }
   | ({ v: 1; type: "user_message"; turnId: string; seq: number; model?: string } & Content)
   | { v: 1; type: "history_end"; seq: 0; before: number }
@@ -94,6 +96,9 @@ export function parseServerMessage(raw: string): ServerMessage | null {
   const { type, seq } = value;
   const turn = () => isString(value.turnId);
   switch (type) {
+    case "claim_result":
+      return seq === 0 && id(value.actionId) && id(value.claimId) && typeof value.granted === "boolean"
+        ? { v: 1, type, seq, actionId: value.actionId as string, claimId: value.claimId as string, granted: value.granted } : null;
     case "generated_image":
       return isString(value.turnId) && isString(value.url) && /^https:\/\//i.test(value.url)
         ? { v: 1, type, seq, turnId: value.turnId, url: value.url } : null;

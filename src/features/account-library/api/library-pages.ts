@@ -30,7 +30,10 @@ const filterArgs = ({ major, category, query }: LibraryFilter) => ({ p_major: ma
  */
 export async function accountItemPage(request: PageRequest, { kinds = ITEM_KINDS, ...filter }: LibraryFilter & { kinds?: ItemKind[] } = {}): Promise<PageResult<AccountItem>> {
   const page = await readPage<Row>('interior_library_page', { p_kinds: kinds, p_exclude_keys: BUILTIN_IDS, ...filterArgs(filter) }, request);
-  return { ...page, list: page.list.flatMap(row => accountItemFromRow(row.kind, row.data ?? {}) ?? []) };
+  return {
+    ...page, pagination: { ...page.pagination, sourceRows: page.list.length },
+    list: page.list.flatMap(row => accountItemFromRow(row.kind, row.data ?? {}) ?? []),
+  };
 }
 
 /**

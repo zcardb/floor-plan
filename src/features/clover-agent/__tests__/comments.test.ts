@@ -98,7 +98,7 @@ describe("commentsReducer", () => {
     s = apply(s, { type: "send-all" });
     expect(s.comments[0].phase).toBe("sent");
   });
-  it("目标被删除后已发送的评论不再重复发送，撤销删除后恢复原来的图钉和处理阶段", () => {
+  it("目标恢复后保留已发送评论的处理阶段，不重画图钉或重新发送", () => {
     let s = apply(
       initialCommentsState,
       pick("c1"), { type: "text", text: "a" }, { type: "confirm", alive: true, nextNumber: 1 },
@@ -113,7 +113,7 @@ describe("commentsReducer", () => {
     expect(apply(s, { type: "send-all" })).toEqual(s);
     s = apply(s, { type: "sync-targets", alive: () => true });
     expect(s.comments.map((c) => c.phase)).toEqual(["sent", "working"]);
-    expect(pinnedComments(s.comments).map((c) => c.number)).toEqual([1, 2]);
+    expect(pinnedComments(s.comments)).toEqual([]);
     expect(pendingComments(s.comments)).toEqual([]);
     // 尚未发送过的评论：对象删除后标为 orphaned，恢复后回到 queued
     let q = apply(initialCommentsState, pick("c1"), { type: "text", text: "a" }, { type: "confirm", alive: true, nextNumber: 1 });
@@ -131,7 +131,7 @@ describe("commentsReducer", () => {
     expect(s.comments).toEqual([{ ...comment, dispatched: true }]);
     expect(s.issued).toBe(8);
     expect(pendingComments(s.comments)).toEqual([]);
-    expect(pinnedComments(s.comments)).toHaveLength(1);
+    expect(pinnedComments(s.comments)).toHaveLength(0);
     const done = apply(s, { type: "resolve", id: "c1" }, restore);
     expect(done.comments[0].phase).toBe("resolved");
     expect(pinnedComments(done.comments)).toEqual([]);
@@ -140,6 +140,18 @@ describe("commentsReducer", () => {
       pick("c2"), { type: "confirm", alive: true, nextNumber: 1 },
     );
     expect(next.comments.map((c) => c.number)).toEqual([8, 4, 9]);
+  });
+  it("收到批量发送回执时只清理对应图钉，之后新建的待发评论仍然保留", () => {
+    const local = apply(initialCommentsState,
+      pick("a"), { type: "confirm", alive: true, nextNumber: 1 },
+      pick("b"), { type: "confirm", alive: true, nextNumber: 2 },
+      pick("new"), { type: "confirm", alive: true, nextNumber: 3 });
+    expect(pinnedComments(local.comments)).toHaveLength(3);
+    const sent = apply(local,
+      { type: "restore-sent", comment: local.comments[0] },
+      { type: "restore-sent", comment: local.comments[1] });
+    expect(pinnedComments(sent.comments).map(c => c.id)).toEqual(["new"]);
+    expect(sent.comments).toHaveLength(3);
   });
   it("服务端记录替换同 ID 本地副本；本地草稿保留，已发送评论不可编辑或撤回", () => {
     const local = apply(initialCommentsState, pick("c1"), { type: "confirm", alive: true, nextNumber: 1 }, pick("c2"));

@@ -87,6 +87,36 @@ describe('usePagedList：纯本地列表', () => {
 });
 
 describe('usePagedList：接口数据在前，本地数据在后', () => {
+  it('整页无效行不隐藏后续正常数据', async () => {
+    const options: Options = {
+      key: 'parsed', pageSize: 10,
+      remote: async request => ({
+        list: request.page === 1 ? [] : ['valid'],
+        pagination: { ...request, sourceRows: request.page === 1 ? 10 : 1, total: 11 }, counts: {},
+      }),
+    };
+    render(options); await settle();
+    expect(render(options).hasMore).toBe(true);
+    render(options).loadMore(); await settle();
+    expect(render(options)).toMatchObject({ list: ['valid'], hasMore: false });
+  });
+  it('紧凑菜单按 10 条请求，刷新后即使远端增多也不会跳过已显示的页', async () => {
+    const remote = fakeRemote(11);
+    const options: Options = { key: 'switch', remote: remote.source, local: range(0, 35, 'l'), pageSize: 10 };
+    render(options); await settle();
+    expect(render(options).list).toHaveLength(10);
+    render(options).loadMore(); await settle();
+    expect(render(options).list).toEqual([...range(0, 11), ...range(0, 9, 'l')]);
+    render(options).loadMore();
+    render(options).loadMore();
+    remote.state.total = 41;
+    await render(options).refresh();
+    expect(render(options).list).toEqual(range(0, 40));
+    render(options).loadMore(); await settle();
+    expect(render(options).list).toEqual([...range(0, 41), ...range(0, 9, 'l')]);
+    expect(remote.calls.map(c => c.page)).toEqual([1, 2, 1, 2, 3, 4, 5]);
+    expect(remote.calls.every(c => c.pageSize === 10)).toBe(true);
+  });
   it('第一页回来之前是加载态；回来后显示接口数据，分类数量两侧相加', async () => {
     const remote = fakeRemote(25, { mine: 25 });
     const options: Options = { remote: remote.source, local: range(0, 30, 'l'), localCounts: { builtin: 30 }, key: 'all' };
@@ -189,6 +219,7 @@ describe('usePagedList：接口数据在前，本地数据在后', () => {
     let list = render(options);
     expect(list.error).toBe('网络异常');
     expect(list.list).toHaveLength(20);
+    expect(list.hasMore).toBe(false);
     expect(list.loadingMore).toBe(false);
     list.loadMore(); await settle(); list = render(options);
     expect(remote.calls).toHaveLength(2);

@@ -28,7 +28,7 @@ export function CreateProjectMenuItems({ actions }: { actions: CreateProjectActi
     {actions.duplicate && <CreateOption icon={CopyPlus} title="复刻当前项目" hint="复制户型、家具与报价" onSelect={actions.duplicate} />}
     {actions.ai && <CreateOption icon={AiIcon} title="AI 创建…" hint="描述需求，自动生成户型" tone="ai" onSelect={actions.ai} />}
     <DropdownMenuSeparator />
-    <CreateOption icon={FileUp} title="导入 DXF 图纸…" hint="识别墙体、门窗与房间" onSelect={actions.importFile} />
+    <CreateOption icon={FileUp} title="导入图纸或恢复备份…" hint="DXF 图纸 / JSON 备份，创建新副本" onSelect={actions.importFile} />
     <SoftwareSoonItem label="从其他软件导入" />
   </>;
 }

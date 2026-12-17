@@ -67,7 +67,7 @@
 | 侧栏里的 2–4 个互斥选项 | `features/editor`：`PanelSegmented` | 与「2D 平面 / 3D 场景」同一外观 |
 | 单行分类胶囊（溢出渐隐、滚轮横滑） | `components/cms`：`CmsFilterBar` | 管理页与侧栏共用；侧栏传 `compact` 变紧凑 |
 | 管理页页头 / 搜索 / 骨架屏 / 读取失败 | `components/cms`：`CmsPageHeader`、`CmsSearchField`、`CmsFilterGroup`、`ManagementLoading`、`LoadError` | 四个管理页共用 |
-| 列表分页与滚动加载（每页 20 条） | `hooks/use-paged-list` + `components/list-load-more`：`ListLoadMore` | 所有列表统一用它们，接口契约见 `docs/architecture.md` §5 |
+| 列表分页与滚动加载 | `hooks/use-paged-list` + `components/list-load-more`：`ListLoadMore` | 默认每页 20 条，紧凑菜单及导入弹窗使用 `MENU_PAGE_SIZE`（10 条），接口契约见 `docs/architecture.md` §5 |
 
 基础控件（Button、Popover、DropdownMenu、Command、Dialog、Input……）统一用 `src/components/ui/` 里的 shadcn 组件。共享组件的完整清单见 `src/components/components.md`，各 Feature 的职责与公开入口见 `src/features/features.md`。
 
@@ -83,7 +83,7 @@
 - 新代码先判断归属：只服务一个业务用例的放进对应 `features/<名>/`；多个 Feature 共用的规则与数据放 `lib/floor-plan`，界面放 `components/`；全局 Provider 能力放 `contexts/`。
 - 跨 Feature 只从 `@/features/<名>`（`index.ts`）导入；Feature 内部用相对路径。较重或操作后才出现的界面以 lazy 组件导出，大模块以 `load*()` 函数导出，别把它们静态带进首屏包。
 - 访问后端只经 `@/lib/backend`（`backend()`、`requireUserId()`、`readPage()`），不直接导入 `@/integrations/supabase/*`；`three` 只在 `features/scene-3d` 里用。
-- 列表一律用统一分页接口 `{ list, pagination, counts }` + `usePagedList` + `ListLoadMore`，每页 20 条。
+- 列表一律用统一分页接口 `{ list, pagination, counts }` + `usePagedList` + `ListLoadMore`，整页和侧栏 20 条，紧凑菜单和导入弹窗 10 条。
 - 文件名 kebab-case；测试放所属模块的 `__tests__/`，统一用 Vitest。
 
 ## 4. 改完要跑的检查

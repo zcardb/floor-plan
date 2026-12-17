@@ -123,7 +123,7 @@ describe('家具组合与颜色', () => {
     const h = harness('door', false, { design, selection: { kind: 'furniture', id: 'a' } });
     const pickers = elements(h.element).filter(node => node.type === ColorPicker);
     expect(pickers).toHaveLength(1);
-    expect(pickers[0]!.props).toMatchObject({ variant: 'field', value: '#efe6d8', label: '家具颜色' });
+    expect(pickers[0]!.props).toMatchObject({ variant: 'swatch', value: '#efe6d8', label: '家具颜色' });
     expect(elements(h.element).some(node => node.type === 'input')).toBe(false);
   });
 });
@@ -229,6 +229,17 @@ describe('房间与家具的工具条', () => {
     expect(order[0].type).toBe(LayerMenu);
     // 非家具选择没有图层
     expect(menu(harness('door', false, { design: apart }))).toBeUndefined();
+  });
+  it('展开时对象操作位于同一工具条，尺寸字段按需从按钮弹出', () => {
+    const design = { ...blankDesign(), furniture: [furniture('a', 1000)] };
+    const h = harness('door', false, { design, selection: { kind: 'furniture', id: 'a' }, showCosts: true });
+    const nodes = elements(h.element);
+    expect(nodes.some(node => node.props['aria-label'] === '调整尺寸与位置')).toBe(true);
+    expect(nodes.some(node => node.props.className === 'visual-editor-popover selection-size-popover')).toBe(true);
+    expect(nodes.some(node => node.props.className === 'selection-property-scroll')).toBe(false);
+    expect(nodes.some(node => node.props['aria-label'] === '复制对象')).toBe(true);
+    expect(nodes.some(node => node.props['aria-label'] === '删除对象')).toBe(true);
+    expect(nodes.some(node => node.type === LayerMenu)).toBe(true);
   });
   it('工具条尾部：金额在删除左边，删除是最后一个操作，取消选择收尾', () => {
     const design = { ...blankDesign(), furniture: [furniture('a', 1000), furniture('b', 1200)] };

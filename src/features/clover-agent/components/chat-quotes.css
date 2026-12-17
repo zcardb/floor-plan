@@ -1,25 +1,44 @@
-.clover-quote-add {
+.clover-quote-popup {
   position: fixed;
   z-index: 40;
-  display: inline-flex;
-  align-items: center;
-  min-height: var(--ctl-md);
-  padding: 0 10px;
-  gap: 6px;
-  white-space: nowrap;
+  width: max-content;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
   border-radius: var(--ctl-radius);
   border: 1px solid hsl(var(--border));
   box-shadow: var(--shadow-segment), var(--shadow-panel);
   background: hsl(var(--popover));
   color: hsl(var(--popover-foreground));
   font-size: var(--fs-control);
+}
+.clover-quote-add {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--ctl-md);
+  padding: 0 10px;
+  gap: 6px;
+  white-space: nowrap;
   font-weight: 500;
   user-select: none;
 }
-.clover-quote-add[hidden] { display: none; }
 .clover-quote-add svg { color: hsl(var(--muted-foreground)); }
 .clover-quote-add:hover { background: hsl(var(--secondary)); }
-.clover-quote-add:focus-visible { outline: 2px solid hsl(var(--ring)); outline-offset: 1px; }
+.clover-quote-popup button:focus-visible { outline: 2px solid hsl(var(--ring)); outline-offset: -2px; }
+.clover-quote-editor { width: 300px; max-width: 100%; padding: var(--sp-row); }
+.clover-quote-editor blockquote {
+  padding-left: var(--sp-col);
+  border-left: 2px solid hsl(var(--primary) / .6);
+}
+.clover-quote-editor textarea {
+  min-height: 0;
+  resize: none;
+  padding: 6px var(--sp-col);
+  line-height: 1.6;
+  font-size: var(--fs-input);
+  border-radius: var(--ctl-radius-in);
+}
+.clover-quote-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
 .clover-quotes {
   display: grid;
   gap: var(--sp-col);
@@ -42,9 +61,9 @@
 .clover-quotes blockquote svg { margin-top: 3px; flex: none; }
 .clover-quotes blockquote span { white-space: pre-wrap; overflow-wrap: anywhere; }
 .clover-quote-row blockquote { padding: 5px 0; }
-.clover-quote-row blockquote span { max-height: 3lh; overflow: auto; scrollbar-width: thin; }
+:is(.clover-quote-row, .clover-quote-editor) blockquote span { max-height: 3lh; overflow: auto; scrollbar-width: thin; }
 .clover-user .clover-quotes blockquote { border-left: 2px solid hsl(var(--foreground) / .2); padding-left: var(--sp-col); }
 .clover-user .clover-quotes p { margin-top: 4px; }
 @media (max-width: 600px), (pointer: coarse) {
-  .clover-quote-add { min-height: 34px; }
+  .clover-quote-popup button { min-height: 34px; }
 }

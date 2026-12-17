@@ -1,6 +1,6 @@
 /**
  * 统一分页格式。项目里凡是列表（四个管理页、编辑器侧栏的家具库与装修风格、项目切换菜单……）
- * 都用这一套：一页 20 条，返回 `list` + `pagination` + `counts` 三部分。
+ * 都用这一套：默认每页 20 条，紧凑菜单 10 条，返回 `list` + `pagination` + `counts` 三部分。
  *
  * - 列表接口（数据库函数 `interior_*_page`）原样返回这个形状；
  * - 内存里的数据（内置模板、内置家具、内置风格）排在接口数据之后，由 `usePagedList` 合并。
@@ -8,6 +8,8 @@
 
 /** 每页条数：第 1 页是第 0–20 条，第 2 页 20–40，以此类推。 */
 export const PAGE_SIZE = 20;
+/** 紧凑菜单及弹窗内的滚动列表。 */
+export const MENU_PAGE_SIZE = 10;
 
 export interface PageRequest {
   /** 页码，从 1 开始。 */
@@ -18,6 +20,8 @@ export interface PageRequest {
 export interface Pagination extends PageRequest {
   /** 符合当前筛选条件的总条数。 */
   total: number;
+  /** 客户端过滤过无效行时记录原始条数，避免把整页坏数据误判为接口末尾。 */
+  sourceRows?: number;
 }
 
 /** 分类数量：分类 id → 条数，用于筛选胶囊上的角标；不随当前选中的分类与搜索词变化。 */
@@ -63,8 +67,14 @@ export async function readAll<T, K extends string = string>(source: PageSource<T
   for (let page = 1; ; page++) {
     const result = await source({ page, pageSize });
     items.push(...result.list);
-    if (fetchedAll(items, result.list, result.pagination.total)) return items;
+    if (pageComplete(items, result)) return items;
   }
+}
+
+export function pageComplete<T>(items: readonly T[], result: PageResult<T>): boolean {
+  const { page, pageSize, sourceRows, total } = result.pagination;
+  if (sourceRows !== undefined) return !sourceRows || page * pageSize >= total;
+  return fetchedAll(items, result.list, total);
 }
 
 /** 两份分类数量按分类相加。 */
