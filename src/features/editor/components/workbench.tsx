@@ -36,6 +36,7 @@ import {
   Layers3,
   LayoutTemplate,
   Loader2,
+  MessageSquare,
   Minus,
   Moon,
   Plus,
@@ -86,6 +87,7 @@ import {
 import { blankDesign, designForTemplate, isAiDesign, presetById } from "@/lib/floor-plan/templates";
 import { openingKindLabel } from "@/lib/floor-plan/hard-materials";
 import { AiChatPanel, AiRoomDialog, useAiCatalog, useRoomAi } from "@/features/ai-design";
+import { CloverChatColumn, CommentComposer, targetLabel, useCloverAgent } from "@/features/clover-agent";
 import { library } from "@/lib/floor-plan/catalog";
 import { Library } from "./library";
 import { CostChip, CostPanel } from "@/features/costs";
@@ -623,7 +625,33 @@ export function Workbench(p: Props) {
   const templateCreate = useAsyncAction(async () => { if (p.createFromTemplate) await p.createFromTemplate(p.project.templateId ?? 'reference'); });
   // 游客改过模版才提示登录保存；「暂不保存」只关掉当前这一版，再改一次会重新出现。
   const [bannerClosed, setBannerClosed] = useState(0);
+  // 左侧对话栏：评论、待发送内容与连接状态都由 useCloverAgent 管理（状态机在 features/clover-agent/model）。
+  const clover = useCloverAgent({ projectId: p.project.id, connected: p.loggedIn && !readOnly, design: d });
+  const [commentMode, setCommentMode] = useState(false);
+  const [chatOpen, setChatOpen] = useState(true);
   const showGuestBanner = !p.loggedIn && p.guestEdits > 0 && p.guestEdits !== bannerClosed;
+  /** 把画布上选中的部件作为评论目标（打开评论输入框）。 */
+  const pickForComment = (s: NonNullable<Selection>) => {
+    const label = targetLabel(d, s);
+    if (label) clover.pick(s, label);
+    setChatOpen(true);
+  };
+  /** 退出评论模式并放弃未确认的草稿。 */
+  const leaveCommentMode = () => {
+    if (!commentMode) return;
+    clover.cancelDraft();
+    setCommentMode(false);
+  };
+  /** 定位并选中一条评论对应的部件；对象已不存在时只选中评论栏。 */
+  const locateComment = (id: string) => {
+    const c = clover.comments.find((item) => item.id === id);
+    if (!c || !c.alive) return;
+    setSelection(c.target);
+    if (c.anchor) {
+      if (view === "2d") canvas.current?.focus(c.anchor);
+      else if (c.target.kind === "room") scene.current?.flyTo(c.target.id);
+    }
+  };
   /** 所有导出的唯一出口：调用方只负责生成文件，这里统一保存、提示，并在文件生成成功后记一次转化。 */
   const exportAction = useAsyncAction(async (label: string, make: () => Promise<PendingFile | undefined>, track: () => void) => {
     try {
@@ -811,7 +839,7 @@ export function Workbench(p: Props) {
           </Button>
         </WorkbenchBanner>
       )}
-    <div className={"workbench" + (sidePanel ? " has-side-panel" : "")}>
+    <div className={"workbench" + (sidePanel ? " has-side-panel" : "") + (chatOpen ? " has-clover" : "")}>
       <div className="main-toolbar">
         <ProjectMenu
           {...p.projectNavigation}
@@ -910,6 +938,18 @@ export function Workbench(p: Props) {
         </div>
         </div>
         <div className="toolbar-right">
+          <EditorTooltip label={chatOpen ? "收起对话栏" : "打开对话栏"}>
+            <button
+              type="button"
+              className={"tool-button toolbar-chip" + (chatOpen ? " active" : "")}
+              aria-label="对话栏"
+              aria-pressed={chatOpen}
+              onClick={() => { if (chatOpen) leaveCommentMode(); setChatOpen(!chatOpen); }}
+            >
+              <MessageSquare size={16} />
+              <span>对话</span>
+            </button>
+          </EditorTooltip>
           <EditorTooltip label="家具库">
             <button
               type="button"
@@ -943,6 +983,15 @@ export function Workbench(p: Props) {
           )}
         </div>
       </div>
+      {chatOpen && (
+        <CloverChatColumn
+          agent={clover}
+          loggedIn={p.loggedIn}
+          login={p.login}
+          onCollapse={() => { leaveCommentMode(); setChatOpen(false); }}
+          onLocate={locateComment}
+        />
+      )}
       <main className="stage" ref={stage}>
         {view === "2d" ? (
           <PlanCanvas
@@ -963,6 +1012,10 @@ export function Workbench(p: Props) {
             startWallTool={structureTools ? () => setTool('wall') : undefined}
             onDimensionSelect={openDimension}
             selectedDimension={dimensionValid ? dimensionEdit.binding : undefined}
+            commentMode={commentMode}
+            onCommentPick={pickForComment}
+            commentPins={clover.pins}
+            onCommentPin={locateComment}
           />
         ) : Scene ? (
           <ErrorBoundary key={lifecycle.generation} fallback={null} onError={() => lifecycle.fail("crash")}>
@@ -972,7 +1025,7 @@ export function Workbench(p: Props) {
             ref={scene}
             design={d}
             selection={selection}
-            select={select}
+            select={(s) => { if (commentMode && s) pickForComment(s); select(s); }}
             options={sceneOptions}
             layers={layers}
             commit={commit}
@@ -1155,6 +1208,7 @@ export function Workbench(p: Props) {
           accountFloors={accountFloors} accountWalls={accountWalls} accountOpenings={accountOpenings}
           accountRoofs={accountRoofs} accountCeilings={accountCeilings}
           roomAi={aiEnabled && selection?.kind === "room" ? { tone: roomAi.toneOf(selection.id), open: () => roomAi.open(selection.id) } : undefined}
+          onComment={readOnly || tool !== 'select' || !selection ? undefined : () => pickForComment(selection)}
           hidden={readOnly || tool !== 'select' || (!!sidePanel && isDrawerLayout()) || (view === "3d" && sceneOptions.mode === "walk")}
           costs={() => openPanel("cost")}
         />
@@ -1165,20 +1219,25 @@ export function Workbench(p: Props) {
           tools={view === "2d" ? (
             <PlanRailTools
               tool={tool}
-              setTool={setTool}
+              setTool={(t) => { leaveCommentMode(); setTool(t); }}
               structureTools={structureTools}
               addItem={(item) => add(item)}
               onReset={resetDesign}
               clearActions={clearActions}
+              commentMode={commentMode}
+              onToggleComment={readOnly ? undefined : () => { if (commentMode) leaveCommentMode(); else { setTool("select"); setCommentMode(true); setChatOpen(true); } }}
             />
           ) : (
             <SceneRailTools
               mode={sceneOptions.mode}
-              onSelect={() => setSceneOptions((o) => ({ ...o, mode: "orbit" }))}
+              onSelect={() => { leaveCommentMode(); setSceneOptions((o) => ({ ...o, mode: "orbit" })); }}
               onWalk={() => {
+                leaveCommentMode();
                 setSelection(null);
                 setSceneOptions((o) => ({ ...o, mode: "walk", cut: false }));
               }}
+              commentMode={commentMode}
+              onToggleComment={readOnly ? undefined : () => { if (commentMode) leaveCommentMode(); else { setTool("select"); setSceneOptions((o) => ({ ...o, mode: "orbit" })); setCommentMode(true); setChatOpen(true); } }}
               view={{
                 cut: sceneOptions.cut,
                 night: sceneOptions.night,
@@ -1191,6 +1250,13 @@ export function Workbench(p: Props) {
           )}
           panels={view === "3d" && <SceneRailPanels sidePanel={sidePanel} onToggle={togglePanel} />}
         />
+        {clover.draft && <CommentComposer agent={clover} />}
+        {commentMode && !clover.draft && (
+          <div className="comment-mode-hint" role="status">
+            点击画布上的家具、房间、墙体或门窗添加评论
+            <button type="button" className="clover-link-button" onClick={leaveCommentMode}>退出评论</button>
+          </div>
+        )}
       </main>
       {sidePanel && (
         <SidePanel title={PANEL_TITLES[sidePanel]} readOnly={readOnly && sidePanel !== "library"} onClose={() => { sizeTransaction.flush(); setSidePanel(null); }}>
@@ -1238,6 +1304,13 @@ export function Workbench(p: Props) {
           className="drawer-backdrop"
           aria-label="关闭侧栏"
           onClick={() => setSidePanel(null)}
+        />
+      )}
+      {chatOpen && (
+        <button
+          className="clover-backdrop"
+          aria-label="关闭对话栏"
+          onClick={() => { leaveCommentMode(); setChatOpen(false); }}
         />
       )}
       {p.loggedIn && customMounted && <Suspense fallback={null}><CustomFurnitureDialog

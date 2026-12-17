@@ -5,6 +5,7 @@ import {
   Eye,
   Footprints,
   LayoutGrid,
+  MessageSquarePlus,
   Moon,
   MousePointer2,
   Palette,
@@ -89,7 +90,7 @@ export function RailWallMenu({ tool, setTool, addItem, onReset, clearActions }: 
  * 2D 竖条：选择 → 墙体 ▾ → 门 → 窗。家具库入口在顶栏右侧。
  * 结构工具（墙体 / 门 / 窗，以及墙体下拉里的垭口、分隔线、楼梯）只在可改结构时出现，与原顶栏规则一致。
  */
-export function PlanRailTools({ tool, setTool, structureTools, addItem, onReset, clearActions }: {
+export function PlanRailTools({ tool, setTool, structureTools, addItem, onReset, clearActions, commentMode, onToggleComment }: {
   tool: Tool;
   setTool: (tool: Tool) => void;
   structureTools: boolean;
@@ -97,6 +98,9 @@ export function PlanRailTools({ tool, setTool, structureTools, addItem, onReset,
   addItem: (item: LibraryItem) => void;
   onReset: () => void;
   clearActions: ClearAction[];
+  /** 评论模式：点画布上的部件添加评论；不传时不显示入口。 */
+  commentMode?: boolean;
+  onToggleComment?: () => void;
 }) {
   return (
     <>
@@ -106,6 +110,9 @@ export function PlanRailTools({ tool, setTool, structureTools, addItem, onReset,
         <RailButton icon={<DoorOpen />} label="门" active={tool === "door"} onClick={() => setTool("door")} />
         <RailButton icon={<ScanLine />} label="窗" active={tool === "window"} onClick={() => setTool("window")} />
       </>}
+      {onToggleComment && (
+        <RailButton icon={<MessageSquarePlus />} label="评论" title="评论：点选部件并写下修改意见" active={!!commentMode} onClick={onToggleComment} />
+      )}
     </>
   );
 }
@@ -155,18 +162,23 @@ export function SceneViewMenu({ cut, night, onIso, onTop, onCut, onNight }: {
  * 3D 竖条的工具段：选择 → 漫游 → 视图 ▾。打开侧栏的「风格」放在下面一组（见 SceneRailPanels）。
  * 「选择」就是原来的鸟瞰：旋转 / 平移视角，并能点选、拖动家具；与 2D 一样放在最上面、默认选中。
  */
-export function SceneRailTools({ mode, onSelect, onWalk, view }: {
+export function SceneRailTools({ mode, onSelect, onWalk, view, commentMode, onToggleComment }: {
   mode: "orbit" | "walk";
   onSelect: () => void;
   onWalk: () => void;
   /** 「视图」菜单的状态与动作。 */
   view: React.ComponentProps<typeof SceneViewMenu>;
+  commentMode?: boolean;
+  onToggleComment?: () => void;
 }) {
   return (
     <>
-      <RailButton icon={<MousePointer2 />} label="选择" active={mode === "orbit"} onClick={onSelect} />
+      <RailButton icon={<MousePointer2 />} label="选择" active={mode === "orbit" && !commentMode} onClick={onSelect} />
       <RailButton icon={<Footprints />} label="漫游" active={mode === "walk"} onClick={onWalk} />
       <SceneViewMenu {...view} />
+      {onToggleComment && (
+        <RailButton icon={<MessageSquarePlus />} label="评论" title="评论：点选部件并写下修改意见" active={!!commentMode} onClick={onToggleComment} />
+      )}
     </>
   );
 }

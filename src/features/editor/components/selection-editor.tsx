@@ -23,6 +23,7 @@ import {
   Ungroup,
   Shapes,
   Armchair,
+  MessageSquarePlus,
 } from "lucide-react";
 import {
   Popover,
@@ -110,6 +111,8 @@ interface Props {
   select?: (s: Selection) => void;
   /** 房间「AI 布局」入口；未登录或只读时不传，入口不显示。 */
   roomAi?: { tone: AiEntryTone; open: () => void };
+  /** 把当前选中的部件作为评论目标，打开评论输入框；不传时不显示入口。 */
+  onComment?: () => void;
 }
 export const SelectionEditor = forwardRef<SelectionEditorHandle, Props>(
   function SelectionEditor(p, ref) {
@@ -316,6 +319,14 @@ export const SelectionEditor = forwardRef<SelectionEditorHandle, Props>(
               {p.roomAi.tone === "running" ? <Loader2 size={15} className="animate-spin" /> : <AiIcon size={15} />}
               AI 布局
               {p.roomAi.tone === "unseen" && <span className="visual-ai-dot" aria-hidden="true" />}
+            </button>
+          </EditorTooltip>
+        )}
+        {p.onComment && (
+          <EditorTooltip label="在对话中修改（添加评论）">
+            <button type="button" className="visual-comment-trigger" aria-label="在对话中修改" onClick={p.onComment}>
+              <MessageSquarePlus size={15} />
+              评论
             </button>
           </EditorTooltip>
         )}

@@ -65,8 +65,17 @@ export interface CanvasHandle {
   zoom: (k: number) => void;
   fit: () => void;
   ratio: (r: number) => void;
+  /** 把视图中心移到方案坐标的某一点（定位评论 / 引用的部件），保持当前缩放。 */
+  focus: (p: Point) => void;
   /** 生成 2D 平面图 PNG；保存与提示由调用方统一处理。 */
   exportImage: () => Promise<Blob>;
+}
+/** 画布上的评论图钉：编号与方案坐标。 */
+export interface CanvasCommentPin {
+  id: string;
+  number: number;
+  point: Point;
+  active?: boolean;
 }
 interface Props {
   readOnly?: boolean;
@@ -86,6 +95,12 @@ interface Props {
   startWallTool?: () => void;
   onDimensionSelect?: (segment: DimensionSegment) => void;
   selectedDimension?: DimensionBinding;
+  /** 评论模式：点画布上的部件只选中它作为评论目标，不拖动、不改动方案。 */
+  commentMode?: boolean;
+  onCommentPick?: (s: NonNullable<Selection>) => void;
+  /** 已确认评论的图钉（只读叠加层，不参与导出）。 */
+  commentPins?: CanvasCommentPin[];
+  onCommentPin?: (id: string) => void;
 }
 interface Drag {
   pid: number;
@@ -120,6 +135,10 @@ export const PlanCanvas = forwardRef<CanvasHandle, Props>(function PlanCanvas(
     startWallTool,
     onDimensionSelect,
     selectedDimension,
+    commentMode = false,
+    onCommentPick,
+    commentPins,
+    onCommentPin,
   },
   ref,
 ) {
@@ -302,6 +321,11 @@ export const PlanCanvas = forwardRef<CanvasHandle, Props>(function PlanCanvas(
     zoom,
     fit,
     ratio: (r) => zoom(96 / 25.4 / r / vr.current.s),
+    focus: (p: Point) => {
+      const el = svg.current;
+      if (!el) return;
+      setView((v) => ({ ...v, x: p[0] - el.clientWidth / 2 / v.s, y: p[1] - el.clientHeight / 2 / v.s }));
+    },
     exportImage: () => {
       const clone = svg.current!.cloneNode(true) as SVGSVGElement,
         d = current.current,
@@ -509,6 +533,18 @@ export const PlanCanvas = forwardRef<CanvasHandle, Props>(function PlanCanvas(
           oid = el.closest("[data-opening]")?.getAttribute("data-opening"),
           handle = el.closest("[data-handle]")?.getAttribute("data-handle"),
           sid = el.closest("[data-separator]")?.getAttribute("data-separator");
+        if (commentMode) {
+          // 评论模式：只挑选部件作为评论目标，不进入拖动 / 绘制，也不改动方案。
+          const rid = el.closest("[data-room]")?.getAttribute("data-room");
+          const target: Selection = fid ? selectionOf(persistentGroupOf(current.current, fid))
+            : oid ? { kind: "opening", id: oid }
+            : wid ? { kind: "wall", id: wid }
+            : sid ? { kind: "separator", id: sid }
+            : rid ? { kind: "room", id: rid } : null;
+          drag.current = null;
+          if (target) onCommentPick?.(target);
+          return;
+        }
         if (readOnly) {
           if (fid) select(selectionOf(persistentGroupOf(design, fid)));
           else if (oid) select({ kind: 'opening', id: oid });
@@ -1103,6 +1139,23 @@ export const PlanCanvas = forwardRef<CanvasHandle, Props>(function PlanCanvas(
                     ))}
                 </g>
               ))}
+        </g>
+      )}
+      {commentPins && commentPins.length > 0 && (
+        <g className="comment-pins" data-export-hide="true">
+          {commentPins.map((pin) => (
+            <g
+              key={pin.id}
+              className={"comment-pin" + (pin.active ? " active" : "")}
+              transform={`translate(${pin.point[0]} ${pin.point[1]})`}
+              role="button"
+              aria-label={`评论 ${pin.number}`}
+              onPointerDown={(e) => { e.stopPropagation(); onCommentPin?.(pin.id); }}
+            >
+              <circle r={13 / view.s} />
+              <text textAnchor="middle" dominantBaseline="central" fontSize={13 / view.s}>{pin.number}</text>
+            </g>
+          ))}
         </g>
       )}
     </svg>

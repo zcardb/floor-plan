@@ -248,3 +248,32 @@ describe('PlanCanvas 门窗事件链', () => {
     expect(h.preview.mock.calls[0][0].openings[0].offset).toBe(2500);
   });
 });
+
+describe('PlanCanvas 评论模式', () => {
+  it('点选部件只作为评论目标，不选中、不拖动、不改动方案', () => {
+    const h = harness();
+    const pick = vi.fn();
+    const props = { ...h.props, commentMode: true, onCommentPick: pick };
+    hooks.refs = []; hooks.states = [];
+    const handlers = h.component.render(props, null).props;
+    handlers.onPointerDown!(event(2000, 0, 1, 'data-opening', 'opening'));
+    handlers.onPointerMove!(event(3000));
+    handlers.onPointerUp!(event(3000));
+    expect(pick).toHaveBeenCalledWith({ kind: 'opening', id: 'opening' });
+    expect(pick).toHaveBeenCalledTimes(1);
+    expect(h.select).not.toHaveBeenCalled();
+    expect(h.preview).not.toHaveBeenCalled();
+    expect(h.commit).not.toHaveBeenCalled();
+  });
+  it('点在空白处不产生评论目标', () => {
+    const h = harness();
+    const pick = vi.fn();
+    const props = { ...h.props, commentMode: true, onCommentPick: pick };
+    hooks.refs = []; hooks.states = [];
+    const handlers = h.component.render(props, null).props;
+    handlers.onPointerDown!(event(2000, 0, 1, 'data-nothing', 'x'));
+    handlers.onPointerUp!(event(2000));
+    expect(pick).not.toHaveBeenCalled();
+    expect(h.commit).not.toHaveBeenCalled();
+  });
+});

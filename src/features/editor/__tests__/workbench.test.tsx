@@ -48,6 +48,7 @@ import { Button } from '@/components/ui/button';
 import { ExportMenu } from '../components/export-menu';
 import { WorkbenchBanner } from '../components/workbench-banner';
 import { type DimensionSegment, perimeterDimensions } from '@/lib/floor-plan/perimeter-dimensions';
+import { CloverChatColumn, CommentComposer } from '@/features/clover-agent';
 
 type Node = ReactElement<Record<string, unknown>>;
 function nodes(tree: ReactNode): Node[] {
@@ -199,7 +200,7 @@ describe('尺寸驱动墙体提交链', () => {
 describe('2D 常用工具与顶部工具栏', () => {
   it('竖条按顺序给选择 / 墙体 ▾ / 门 / 窗，墙体下拉里是墙体工具与楼梯', () => {
     const railButtons = () => tools(render()).filter(node => node.type === RailButton);
-    expect(railLabels(tools(render()))).toEqual(['选择', '墙体', '门', '窗']);
+    expect(railLabels(tools(render()))).toEqual(['选择', '墙体', '门', '窗', '评论']);
     expect(railWall(render()).length).toBeGreaterThan(0);
     for (const [label, tool] of [['选择', 'select'], ['门', 'door'], ['窗', 'window']] as const) {
       const button = railButtons().find(node => node.props.label === label)!;
@@ -269,11 +270,11 @@ describe('2D 常用工具与顶部工具栏', () => {
   it('可编辑的参考户型（游客/复制项目）开放绘墙和门窗，3D 换成选择 / 漫游 / 视图，风格在侧栏组', () => {
     state.design = referenceDesign();
     const labels = () => railLabels(tools(render()));
-    expect(labels()).toEqual(['选择', '墙体', '门', '窗']);
+    expect(labels()).toEqual(['选择', '墙体', '门', '窗', '评论']);
     expect(railWall(render()).length).toBeGreaterThan(0);
     expect(renderWithLibrary().find(n => n.type === Library)!.props.structureTools).toBe(true);
     state.values[2] = { ...initialSceneState, view: '3d' };
-    expect(labels()).toEqual(['选择', '漫游', '视图']);
+    expect(labels()).toEqual(['选择', '漫游', '视图', '评论']);
     expect(railLabels(railPart(render(), 'panels'))).toEqual(['风格']);
   });
   it('内置模板只读预览不开放绘墙和门窗，3D 仍有视图工具', () => {
@@ -550,5 +551,55 @@ describe('编辑器分区：侧栏、竖条与画布', () => {
       (openTree.find(n => n.type === PlanCanvas)!.props.closePanels as () => void)();
       expect(panel(render())).toBeUndefined();
     } finally { vi.unstubAllGlobals(); }
+  });
+});
+
+describe('左侧对话栏与评论', () => {
+  it('默认渲染左侧对话栏，游客发送按钮指向登录回调', () => {
+    const tree = render();
+    const column = tree.find(n => n.type === CloverChatColumn)!;
+    expect(column).toBeTruthy();
+    expect(column.props.loggedIn).toBe(false);
+    expect(column.props.login).toBeTypeOf('function');
+    const agent = column.props.agent as { connection: string; pending: unknown[] };
+    expect(agent.connection).toBe('idle');
+    expect(agent.pending).toEqual([]);
+    const root = tree.find(n => n.props.className === 'workbench has-clover')!;
+    expect(root).toBeTruthy();
+  });
+  it('点竖条「评论」进入评论模式；再点退出并放弃草稿', () => {
+    const commentButton = () => tools(render()).find(n => n.type === RailButton && n.props.label === '评论')!;
+    (commentButton().props.onClick as () => void)();
+    expect(render().some(n => typeof n.props.className === 'string' && (n.props.className as string).includes('comment-mode-hint'))).toBe(true);
+    (commentButton().props.onClick as () => void)();
+    expect(render().some(n => typeof n.props.className === 'string' && (n.props.className as string).includes('comment-mode-hint'))).toBe(false);
+  });
+  it('评论模式下点选部件生成草稿；确认后进入待发送区；取消不留痕迹', () => {
+    const commentButton = () => tools(render()).find(n => n.type === RailButton && n.props.label === '评论')!;
+    (commentButton().props.onClick as () => void)();
+    const canvasProps = () => render().find(n => n.type === PlanCanvas)!.props;
+    expect(canvasProps().commentMode).toBe(true);
+    // 画布点选一件家具（评论模式只选目标，不拖不改方案）
+    const design = state.design!;
+    const furniture = design.furniture[0];
+    const target = furniture ? { kind: 'furniture' as const, id: furniture.id } : { kind: 'room' as const, id: design.rooms[0]!.id };
+    (canvasProps().onCommentPick as (s: unknown) => void)(target);
+    const draft = render().find(n => n.type === CommentComposer);
+    expect(draft).toBeTruthy();
+    const draftAgent = draft!.props.agent as { draft: { targetLabel: string; text: string }; setDraftText: (t: string) => void; confirmDraft: () => void; cancelDraft: () => void };
+    expect(draftAgent.draft.text).toBe('');
+    draftAgent.setDraftText('这里换成一米八的床');
+    expect((render().find(n => n.type === CommentComposer)!.props.agent as { draft: { text: string } }).draft.text).toBe('这里换成一米八的床');
+    (render().find(n => n.type === CommentComposer)!.props.agent as { confirmDraft: () => void }).confirmDraft();
+    const column = render().find(n => n.type === CloverChatColumn)!;
+    const pending = (column.props.agent as { pending: { number: number; targetLabel: string; text: string; phase: string }[] }).pending;
+    expect(pending).toHaveLength(1);
+    expect(pending[0]).toMatchObject({ number: 1, text: '这里换成一米八的床', phase: 'queued' });
+    expect(render().find(n => n.type === CommentComposer)).toBeUndefined();
+    // 再选一个部件打开草稿后取消：不留下新评论
+    (canvasProps().onCommentPick as (s: unknown) => void)(target);
+    (render().find(n => n.type === CommentComposer)!.props.agent as { cancelDraft: () => void }).cancelDraft();
+    const after = (render().find(n => n.type === CloverChatColumn)!.props.agent as { pending: unknown[] }).pending;
+    expect(after).toHaveLength(1);
   });
 });
