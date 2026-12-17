@@ -3571,6 +3571,43 @@ export type Database = {
         }
         Relationships: []
       }
+      interior_clover_sessions: {
+        Row: {
+          created_at: string
+          id: string
+          is_default: boolean
+          last_connected_at: string | null
+          owner_id: string
+          project_id: string
+          title: string
+        }
+        Insert: {
+          created_at?: string
+          id?: string
+          is_default?: boolean
+          last_connected_at?: string | null
+          owner_id?: string
+          project_id: string
+          title?: string
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          is_default?: boolean
+          last_connected_at?: string | null
+          owner_id?: string
+          project_id?: string
+          title?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "interior_clover_sessions_project_id_fkey"
+            columns: ["project_id"]
+            referencedRelation: "interior_design_projects"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       interior_design_projects: {
         Row: {
           created_at: string
@@ -3925,6 +3962,18 @@ export type Database = {
         Args: { p_page?: number; p_page_size?: number }
         Returns: Json
       }
+      interior_clover_session: {
+        Args: {
+          p_action?: string
+          p_page?: number
+          p_page_size?: number
+          p_project_id: string
+          p_query?: string
+          p_session_id?: string
+          p_title?: string
+        }
+        Returns: Json
+      }
       interior_library_page: {
         Args: {
           p_category?: string
@@ -3989,7 +4038,7 @@ export type Database = {
         }
         Relationships: []
       }
-      messages_2026_10_07: {
+      messages_2026_12_16: {
         Row: {
           event: string | null
           extension: string
@@ -4022,7 +4071,7 @@ export type Database = {
         }
         Relationships: []
       }
-      messages_2026_10_08: {
+      messages_2026_12_17: {
         Row: {
           event: string | null
           extension: string
@@ -4055,7 +4104,7 @@ export type Database = {
         }
         Relationships: []
       }
-      messages_2026_10_09: {
+      messages_2026_12_18: {
         Row: {
           event: string | null
           extension: string
@@ -4088,7 +4137,7 @@ export type Database = {
         }
         Relationships: []
       }
-      messages_2026_10_10: {
+      messages_2026_12_19: {
         Row: {
           event: string | null
           extension: string
@@ -4121,7 +4170,7 @@ export type Database = {
         }
         Relationships: []
       }
-      messages_2026_10_11: {
+      messages_2026_12_20: {
         Row: {
           event: string | null
           extension: string
