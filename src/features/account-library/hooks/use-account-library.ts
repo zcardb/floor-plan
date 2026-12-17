@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { BUILTIN_IDS } from '@/lib/floor-plan/builtin-assets';
 import type { CustomFloor, CustomOpening, CustomWall, LibraryItem } from '@/lib/floor-plan/types';
 import { type DecorStyle, styleFromRow } from '@/lib/floor-plan/decor-styles';
@@ -65,6 +65,6 @@ export function useAccountLibrary() {
       if (run === epoch.current) setLoading(false);
     }
   }, []);
-  return { ...data, loading, error, load, reset };
+  return useMemo(() => ({ ...data, loading, error, load, reset }), [data, loading, error, load, reset]);
 }
 export type AccountLibrary = ReturnType<typeof useAccountLibrary>;

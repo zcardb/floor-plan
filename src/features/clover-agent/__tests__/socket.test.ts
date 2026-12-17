@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { requestSessionTicket } from "../api/session";
-import { openChat } from "../api/socket";
+import { openChat, seedDraft } from "../api/socket";
 
 vi.mock("../api/session", () => ({ requestSessionTicket: vi.fn() }));
 const exchange = vi.mocked(requestSessionTicket);
@@ -34,6 +34,26 @@ describe("Clover socket", () => {
     exchange.mockReset().mockResolvedValue({ kind: "ticket", session: { id: "s", title: "默认" }, ticket: "new", url: "wss://worker.test/ws/s" });
   });
   afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+  it("seeds a new project only after ready and never repeats accepted history", async () => {
+    const turns = [{ role: "user", text: "户型" }, { role: "assistant", text: "初稿" }] as const;
+    seedDraft("project", [...turns]);
+    const { client } = start();
+    await vi.advanceTimersByTimeAsync(0);
+    const first = sockets[0];
+    first.onopen!();
+    expect(first.sent).toHaveLength(1);
+    first.ready();
+    expect(JSON.parse(first.sent[1])).toEqual({ v: 1, type: "seed_draft", turns });
+    first.receive({ type: "notice", seq: 1, level: "info", message: "accepted" });
+    client.close();
+    const next = start();
+    await vi.advanceTimersByTimeAsync(0);
+    sockets[1].onopen!();
+    sockets[1].ready();
+    expect(sockets[1].sent).toHaveLength(1);
+    next.client.close();
+  });
 
   it("waits for ready; fresh tickets and replay precede re-sending only unacknowledged frames", async () => {
     exchange.mockResolvedValueOnce({ kind: "ticket", session: { id: "s", title: "默认" }, ticket: "old", url: "wss://worker.test/ws/s" });

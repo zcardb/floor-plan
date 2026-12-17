@@ -13,6 +13,7 @@ export type SaveMark = 'none' | 'dirty' | 'error' | 'busy';
 
 interface Props {
   view: '2d' | '3d';
+  rendering?: boolean;
   /** 导出进行中。 */
   pending: boolean;
   onExport: (format: ExportFormat) => void;
@@ -84,7 +85,7 @@ export function ExportMenu(p: Props) {
       <DropdownMenuSeparator />
       {/* 导出部分保持一级菜单：分组标题与项目下拉的标题同一样式，格式直接列出，分隔线下为其他软件入口。 */}
       <p className="project-menu-heading">按格式导出</p>
-      {formats.map(format => (
+      {formats.filter(format => !p.rendering || format.id !== 'png').map(format => (
         <DropdownMenuItem key={format.id} disabled={p.pending} onSelect={() => p.onExport(format.id)}>
           <format.icon />{format.label}
         </DropdownMenuItem>

@@ -9,8 +9,10 @@ import type { Project } from "@/lib/floor-plan/types";
  * 约定：任何新增的页面级视图都必须在这里加常量，并在 src/router.tsx 注册。
  */
 export const PROJECTS_PATH = "/projects";
+export const EDITOR_PATH = "/editor";
 export const FURNITURE_PATH = "/furniture";
 export const ASSISTANTS_PATH = "/assistants";
+export const KNOWLEDGE_PATH = "/knowledge";
 export const STYLES_PATH = "/styles";
 export const STYLE_ROUTE = "/styles/:styleId";
 export const TEMPLATE_ROUTE = "/templates/:templateId";
@@ -20,6 +22,7 @@ const CMS_PATHS = {
   projects: PROJECTS_PATH,
   furniture: FURNITURE_PATH,
   assistants: ASSISTANTS_PATH,
+  knowledge: KNOWLEDGE_PATH,
   styles: STYLES_PATH,
 } as const;
 
@@ -50,18 +53,19 @@ export function projectPathFor(project: Project): string | null {
 }
 
 export type StudioView =
+  | { kind: "home" }
   | { kind: "guest" }
   | { kind: "cms"; tab: CmsTab; styleId?: string }
   | { kind: "project"; projectId: string }
   | { kind: "redirect"; to: string };
 
 /**
- * 未登录时只有 `/` 可用（游客只有一份本机草稿），其余页面一律替换回 `/`。
- * 已登录时 `/` 不表示任何页面，替换到项目管理；不存在的模板同样回到项目管理。
+ * 首页保留创建中的方案；游客从 /editor 进入本机工作台。
  */
 export function resolveView({ pathname, loggedIn }: { pathname: string; loggedIn: boolean }): StudioView {
   const path = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
-  if (!loggedIn) return path === "/" ? { kind: "guest" } : { kind: "redirect", to: "/" };
+  if (path === "/") return { kind: "home" };
+  if (!loggedIn) return path === EDITOR_PATH ? { kind: "guest" } : { kind: "redirect", to: "/" };
   const templateId = matchPath(TEMPLATE_ROUTE, path)?.params.templateId;
   if (templateId && isPresetId(templateId)) return { kind: "project", projectId: templateProjectId(templateId) };
   const projectId = matchPath(PROJECT_ROUTE, path)?.params.projectId;

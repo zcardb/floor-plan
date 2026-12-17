@@ -30,6 +30,7 @@ import type { DimensionBinding } from '@/lib/floor-plan/dimension-binding';
 import type { DimensionSegment } from '@/lib/floor-plan/perimeter-dimensions';
 import {
   Armchair,
+  Camera,
   ChevronDown,
   Combine,
   DoorOpen,
@@ -109,7 +110,10 @@ import { useAsyncAction } from "@/hooks/use-async-action";
 import type { AccountCostSettings } from "@/lib/floor-plan/cost-defaults";
 import { tidyLayout, type LayoutReport } from "@/lib/floor-plan/layout-rules";
 import { LayoutPanel, LayoutTidyButton } from "./layout-panel";
-import type { DecorStyle } from "@/lib/floor-plan/decor-styles";
+import { applyStyle, DECOR_STYLES, type DecorStyle } from "@/lib/floor-plan/decor-styles";
+import { RenderStudio } from "@/features/render-studio";
+import { AssistantMenu } from "@/features/clover-agent";
+import { retrieveKnowledge } from "@/features/knowledge";
 import { DXF_TEMPLATE_ID } from "@/features/dxf-import";
 type SceneComponent = typeof Scene3D;
 /** 3D 模块只下载一次：首屏（2D 页面与数据）完成后空闲时预加载，悬停 / 点击 3D 时复用同一个 promise。 */
@@ -125,6 +129,7 @@ const loadScene = () =>
 const preloadScene = () => void loadScene().catch(() => undefined);
 /** 窄屏（≤1100px）侧栏以抽屉形式覆盖画布：放置家具、点画布、Esc 后自动收起。 */
 const isDrawerLayout = () => typeof matchMedia !== "undefined" && matchMedia("(max-width:1100px)").matches;
+const isChatDrawer = () => typeof matchMedia !== "undefined" && matchMedia("(max-width:767px)").matches;
 const PANEL_TITLES: Record<PanelKind, string> = { library: "家具列表", ai: "AI 设计", settings: "户型设置", cost: "方案与成本", style: "装修风格", layout: "布局整理" };
 interface Props {
   project: Project;
@@ -133,6 +138,8 @@ interface Props {
   status: SaveStatus;
   loggedIn: boolean;
   ownerId?: string;
+  defaults?: AccountCostSettings;
+  initialChat?: { assistant?: { name: string; prompt: string }; knowledgeEnabled: boolean };
   email?: string;
   projects: () => void;
   login: () => void;
@@ -363,8 +370,21 @@ export function Workbench(p: Props) {
       if (s?.kind === "room") scene.current?.flyTo(s.id);
     }, [sizeTransaction]),
     closePanels = useCallback(() => { sizeTransaction.flush(); if (isDrawerLayout()) setSidePanel(null); }, [sizeTransaction]);
-  const selectionActive = tool === "select" && (view === "2d" || sceneOptions.mode === "orbit");
+  const [renderOpen, setRenderOpen] = useState(false);
+  const [renderRequest, setRenderRequest] = useState<{ style?: DecorStyle }>();
+  const renderStyles = p.loggedIn ? [...DECOR_STYLES, ...accountLibrary.styles] : DECOR_STYLES;
+  const openRender = (styleId?: string) => {
+    sizeTransaction.flush();
+    setSidePanel(null);
+    if (view === "3d") lifecycle.close();
+    setRenderRequest({ style: renderStyles.find(style => style.id === styleId) });
+    setRenderOpen(true);
+    if (isChatDrawer()) setChatOpen(false);
+  };
+  const [discussion, setDiscussion] = useState<{ image: File; caption: string }>();
+  const selectionActive = !renderOpen && tool === "select" && (view === "2d" || sceneOptions.mode === "orbit");
   const activateSelection = () => {
+    setRenderOpen(false);
     setTool("select");
     if (sceneOptions.mode === "walk") setSceneOptions((o) => ({ ...o, mode: "orbit" }));
   };
@@ -376,7 +396,7 @@ export function Workbench(p: Props) {
     } else {
       activateSelection();
     }
-    if (isDrawerLayout()) setChatOpen(false);
+    if (isChatDrawer()) setChatOpen(false);
   };
   const toggleView = async (next: "2d" | "3d") => {
     activateSelection();
@@ -582,6 +602,7 @@ export function Workbench(p: Props) {
   );
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
+      if (renderOpen) return;
       if (e.defaultPrevented || (e.target as HTMLElement).closest?.('[role="dialog"]')) return;
       if (readOnly && !['t', 'f', 'escape'].includes(e.key.toLowerCase())) return;
       if (
@@ -618,7 +639,7 @@ export function Workbench(p: Props) {
         setTool("select");
         if (isDrawerLayout()) {
           setSidePanel(null);
-          setChatOpen(false);
+          if (isChatDrawer()) setChatOpen(false);
         }
       } else if (k === "delete" || k === "backspace") {
         e.preventDefault();
@@ -654,10 +675,25 @@ export function Workbench(p: Props) {
   // 游客改过模版才提示登录保存；「暂不保存」只关掉当前这一版，再改一次会重新出现。
   const [bannerClosed, setBannerClosed] = useState(0);
   // 左侧对话栏：评论、待发送内容与连接状态都由 useCloverAgent 管理（状态机在 features/clover-agent/model）。
+  const [assistant, setAssistant] = useState(p.initialChat?.assistant);
+  const [knowledgeEnabled, setKnowledgeEnabled] = useState(p.initialChat?.knowledgeEnabled ?? true);
+  const live = useRef({ library: accountLibrary, defaults: p.defaults });
+  live.current = { library: accountLibrary, defaults: p.defaults };
   const clover = useCloverAgent({
     projectId: p.project.id,
     ownerId: p.ownerId,
     connected: p.loggedIn && !!p.project.cloud && !readOnly,
+    prepareMessage: async (query, design, signal) => {
+      if (!knowledgeEnabled || !p.loggedIn || !query.trim() || /^(hi|hello|你好|谢谢)[！!。 ]*$/i.test(query.trim())) return { assistant };
+      try {
+        const hits = await retrieveKnowledge(query, { design, ...live.current },
+          AbortSignal.any([signal, AbortSignal.timeout(5000)]));
+        return { assistant, knowledge: hits.map(({ title, source, snippet }) => ({ title, source, snippet })) };
+      } catch {
+        if (!signal.aborted) notify.fail("知识库暂时不可用，本轮仅参考当前设计");
+        return { assistant };
+      }
+    },
     design: d,
     applyDesign: (revision, edits) => {
       if (readOnly || !p.loggedIn) return { ok: false, message: "当前方案不可修改。" };
@@ -679,7 +715,8 @@ export function Workbench(p: Props) {
         const target = review.targets[index];
         if (!target) return;
         review.setMode(target.removed ? "before" : "after");
-        if (isDrawerLayout()) setChatOpen(false);
+        setRenderOpen(false);
+        if (isChatDrawer()) setChatOpen(false);
         requestAnimationFrame(() => {
           if (view === "2d") canvas.current?.focus(target.point);
           else if (target.roomId) scene.current?.flyTo(target.roomId);
@@ -687,7 +724,7 @@ export function Workbench(p: Props) {
       },
       setMode: (mode: typeof review.mode) => {
         review.setMode(mode);
-        if (mode && isDrawerLayout()) setChatOpen(false);
+        if (mode && isChatDrawer()) setChatOpen(false);
       },
     },
   } : clover;
@@ -707,7 +744,7 @@ export function Workbench(p: Props) {
     if (!c || !c.alive) return;
     review?.setMode(null);
     activateSelection();
-    if (isDrawerLayout()) setChatOpen(false);
+    if (isChatDrawer()) setChatOpen(false);
     setSelection(c.target);
     if (c.anchor) {
       if (view === "2d") canvas.current?.focus(c.anchor);
@@ -843,6 +880,10 @@ export function Workbench(p: Props) {
   ];
   const resetDesign = async () => {
     if (readOnly) return;
+    if (d.templateId === "quick-plan") {
+      notify.fail("本地起稿没有初始模板，请用撤销逐步恢复");
+      return;
+    }
     // CAD 导入、AI 生成、以及来自已下线模板的户型都没有可重建的初始模板，重置会把它换成参考户型。
     const retired = d.template !== "blank" && !!d.templateId && !isAiDesign(d) && d.templateId !== DXF_TEMPLATE_ID && !presetById(d.templateId);
     if (d.templateId === DXF_TEMPLATE_ID || isAiDesign(d) || retired) {
@@ -933,7 +974,7 @@ export function Workbench(p: Props) {
             shortcut="T"
           >
             <button
-              className={view === "2d" ? "active" : ""}
+              className={!renderOpen && view === "2d" ? "active" : ""}
               onClick={() => void toggleView("2d")}
             >
               <LayoutTemplate size={16} />
@@ -946,7 +987,7 @@ export function Workbench(p: Props) {
             disabled={sceneLoading}
           >
             <button
-              className={view === "3d" ? "active" : ""}
+              className={!renderOpen && view === "3d" ? "active" : ""}
               onClick={() => void toggleView("3d")}
               onPointerEnter={preloadScene}
               onFocus={preloadScene}
@@ -958,6 +999,12 @@ export function Workbench(p: Props) {
                 <Layers3 size={16} />
               )}
               3D<span className="view-switch-suffix">场景</span>
+            </button>
+          </EditorTooltip>
+          <EditorTooltip label="渲染效果图">
+            <button type="button" aria-label="渲染效果图" aria-pressed={renderOpen}
+              className={renderOpen ? "active" : ""} onClick={() => { if (!renderOpen) openRender(); }}>
+              <Camera size={16} /><span className="render-prefix">渲染</span>效果图
             </button>
           </EditorTooltip>
         </div>
@@ -982,7 +1029,7 @@ export function Workbench(p: Props) {
             <Redo2 size={16} />
           </ToolButton>
         </div>
-        <span className="toolbar-divider danger-divider" />
+        {!renderOpen && <><span className="toolbar-divider danger-divider" />
         <div className="tool-group danger-actions">
           <ToolButton label="重置" onClick={resetDesign}>
             <RotateCcw size={16} />
@@ -1006,7 +1053,7 @@ export function Workbench(p: Props) {
               ])}
             </DropdownMenuContent>
           </DropdownMenu>
-        </div>
+        </div></>}
         </div>
         {reviewing ? (
           <div className="toolbar-right proposal-review" role="group" aria-label="方案对比">
@@ -1020,7 +1067,7 @@ export function Workbench(p: Props) {
             <ToolButton iconOnly label="退出预览" shortcut="Esc" onClick={() => review.setMode(null)}><X size={16} /></ToolButton>
           </div>
         ) : <div className="toolbar-right">
-          <EditorTooltip label="家具库">
+          {!renderOpen && <EditorTooltip label="家具库">
             <button
               type="button"
               className={"tool-button toolbar-chip" + (sidePanel === "library" ? " active" : "")}
@@ -1031,9 +1078,10 @@ export function Workbench(p: Props) {
               <Armchair size={16} />
               <span>家具</span>
             </button>
-          </EditorTooltip>
+          </EditorTooltip>}
           <CostChip design={d} active={sidePanel === "cost"} onClick={() => togglePanel("cost")} />
           <ExportMenu
+            rendering={renderOpen}
             view={view}
             pending={exportAction.pending}
             onExport={exportFile}
@@ -1059,6 +1107,12 @@ export function Workbench(p: Props) {
             key={clover.draftKey}
             renderProjectMenu={projectMenu}
             agent={chatAgent}
+            composerTools={<AssistantMenu value={assistant} enabled={knowledgeEnabled} loggedIn={p.loggedIn}
+              onChange={setAssistant} onEnabledChange={setKnowledgeEnabled} />}
+            discussion={discussion}
+            renderStyles={renderStyles}
+            onPreviewStyle={openRender}
+            onDiscussionAdded={() => setDiscussion(undefined)}
             loggedIn={p.loggedIn}
             login={p.loggedIn ? p.login : () => { void cloudSave.run(); }}
             onCollapse={() => setChatOpen(false)}
@@ -1069,6 +1123,15 @@ export function Workbench(p: Props) {
         </Suspense>
       )}
       <main className="stage" ref={stage}>
+        {renderOpen ? <Suspense fallback={<div className="scene-loading">正在准备效果图…</div>}>
+          <RenderStudio design={visibleDesign} ownerId={p.ownerId}
+            request={renderRequest}
+            projectId={!p.loggedIn && p.project.templateId ? "guest-template:" + p.project.templateId : p.project.id}
+            projectName={p.project.name} styles={p.loggedIn ? accountLibrary.styles : []}
+            initialRoomId={selection?.kind === "room" ? selection.id : undefined}
+            onApplyStyle={readOnly || reviewing ? undefined : style => change(plan => applyStyle(plan, style))}
+            onDiscuss={(image, caption) => { setDiscussion({ image, caption }); openChat(); }} />
+        </Suspense> : <>
         {view === "2d" ? (
           <PlanCanvas
             readOnly={readOnly || reviewing}
@@ -1290,7 +1353,7 @@ export function Workbench(p: Props) {
                 onCancel={() => setSelection(null)}
                 onConfirm={() => {
                   setSelection(null);
-                  setChatOpen(!isDrawerLayout());
+                  setChatOpen(!isChatDrawer());
                 }}>
                 {fields}
               </CommentComposer>
@@ -1335,6 +1398,7 @@ export function Workbench(p: Props) {
           )}
           panels={view === "3d" && <SceneRailPanels sidePanel={sidePanel} onToggle={togglePanel} />}
         />
+        </>}
         {!chatOpen && clover.pending.length > 0 && (
           <div className="comment-mode-hint" role="status">
             <button type="button" className="clover-link-button" onClick={openChat}>

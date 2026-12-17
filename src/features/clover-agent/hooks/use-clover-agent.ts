@@ -8,7 +8,8 @@ import type { ChatMessage } from "../model/chat";
 import type { DesignEdit, DesignResult } from "../model/design";
 import type { ProposalReview } from "../model/preview";
 import { prepareContent } from "../model/attachments";
-import type { ReplyQuote } from "../model/protocol";
+import type { MessageContext, ReplyQuote } from "../model/protocol";
+import type { QueueControls, QueuedTurn } from "../model/message-queue";
 import {
   commentsReducer,
   draftComment,
@@ -37,6 +38,8 @@ export interface CloverAgentPin {
   point: Point;
 }
 
+export type MessageExtras = MessageContext;
+
 export interface CloverAgentOptions {
   projectId: string;
   ownerId?: string;
@@ -44,6 +47,7 @@ export interface CloverAgentOptions {
   /** 已登录且不是只读模板时才尝试连接；游客只保留本地草稿，发送时去登录。 */
   connected: boolean;
   design: Design;
+  prepareMessage?: QueuedTurn["prepareMessage"];
 }
 
 export interface CloverAgent {
@@ -73,6 +77,7 @@ export interface CloverAgent {
   resolve: (id: string) => void;
   messages: ChatMessage[];
   busy: boolean;
+  queue: QueueControls;
   cancel: () => void;
   confirm: (id: string, approved: boolean) => void;
   retryTurn: (id: string) => void;
@@ -126,7 +131,8 @@ export function useCloverAgent(options: CloverAgentOptions): CloverAgent {
     setCommentState(cache.current.state);
   }
   const comments = commentState.comments;
-  const { submit, ...conversation } = useConversation(options, setCommentState, selected, onSession);
+  const { submit, ...conversation } = useConversation(options, setCommentState, selected, onSession, key);
+  const queued = new Set(conversation.queue.items.flatMap(turn => turn.payload.comments.map(c => c.id)));
   const seq = useRef(0);
   const newId = () => crypto.randomUUID();
 
@@ -138,9 +144,11 @@ export function useCloverAgent(options: CloverAgentOptions): CloverAgent {
     else drafts.delete(key);
   }, [key, commentState, comments]);
 
+  const sessionDraft = cache.current;
   function setComposerDraft(draft: ComposerDraft) {
-    cache.current.composer = draft;
-    if (draft.text || draft.files.length || draft.quotes?.length || cache.current.state.comments.length) drafts.set(key, cache.current);
+    if (sessionDraft !== cache.current) return;
+    sessionDraft.composer = draft;
+    if (draft.text || draft.files.length || draft.quotes?.length || sessionDraft.state.comments.length) drafts.set(key, sessionDraft);
     else drafts.delete(key);
   }
 
@@ -208,9 +216,10 @@ export function useCloverAgent(options: CloverAgentOptions): CloverAgent {
   }, [commentState]);
 
   async function sendAll(text = "", files: File[] = [], quotes: ReplyQuote[] = []) {
-    const pending = pendingComments(comments);
+    const pending = pendingComments(comments).filter(c => !queued.has(c.id));
     try {
       const payload = await prepareContent(text, files, pending, c => targetExists(design, c.target));
+      if (sessionDraft !== cache.current) return false;
       if (!await submit({ ...payload, quotes })) return false;
       for (const c of pending) revoke(c.images);
       return true;
@@ -235,7 +244,7 @@ export function useCloverAgent(options: CloverAgentOptions): CloverAgent {
     setComposerDraft,
     comments: views,
     draft: views.find((v) => v.phase === "draft") ?? null,
-    pending: pendingComments(views),
+    pending: pendingComments(views).filter(c => !queued.has(c.id)),
     pins: pinnedComments(views).flatMap((v) => (v.alive && v.anchor ? [{ id: v.id, number: v.number, point: v.anchor }] : [])),
     pick,
     setDraftText,

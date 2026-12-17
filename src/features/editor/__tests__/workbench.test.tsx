@@ -14,10 +14,11 @@ vi.mock('react', async original => ({
   useCallback: (callback: unknown) => callback,
   useMemo: (compute: () => unknown) => compute(),
   useRef: (value: unknown) => ({ current: value }),
+  useSyncExternalStore: (_subscribe: unknown, read: () => unknown) => read(),
 }));
 vi.mock('@/components/ui/confirm-dialog', () => ({ useConfirm: () => state.confirm }));
 vi.mock('@/features/projects/hooks/use-projects', () => ({ isSaveProblem: () => false }));
-vi.mock('@/features/account-library/hooks/use-account-library', () => ({ useAccountLibrary: () => ({ furniture: state.furniture, overrides: [], floors: [], walls: [], openings: [], roofs: [], ceilings: [], loading: false, error: '', load: async () => {}, reset: () => {} }) }));
+vi.mock('@/features/account-library/hooks/use-account-library', () => ({ useAccountLibrary: () => ({ furniture: state.furniture, overrides: [], floors: [], walls: [], openings: [], roofs: [], ceilings: [], styles: [], loading: false, error: '', load: async () => {}, reset: () => {} }) }));
 vi.mock('@/features/ai-design/hooks/use-ai-catalog', () => ({ useAiCatalog: () => ({ catalog: { entries: [], byCode: new Map(), byId: new Map(), codeOf: () => undefined }, items: [], loading: false, error: '', reload: async () => {} }) }));
 vi.mock('@/features/ai-design/hooks/use-room-ai', () => ({ useRoomAi: () => ({ toneOf: () => 'idle', open: vi.fn(), room: undefined }) }));
 vi.mock('../hooks/use-design', () => ({ useDesign: () => ({
@@ -25,6 +26,7 @@ vi.mock('../hooks/use-design', () => ({ useDesign: () => ({
   counts: { undo: 0, redo: 0 }, sizeTransaction: { flush: vi.fn(), cancel: state.cancel },
 }) }));
 import { Workbench } from '../components/workbench';
+import { RenderStudio } from '@/features/render-studio';
 import { initialSceneState } from '../hooks/use-scene-lifecycle';
 import { blankDesign, referenceDesign } from '@/lib/floor-plan/templates';
 import { PlanCanvas } from '../components/plan-canvas';
@@ -627,6 +629,26 @@ describe('左侧对话栏与评论', () => {
     expect(agent.pending).toEqual([]);
     const root = tree.find(n => n.props.className === 'workbench has-clover')!;
     expect(root).toBeTruthy();
+  });
+  it('平板从对话预览风格不写方案，保留对话与知识开关，回到选择时恢复画布', () => {
+    stubDrawer(1030);
+    try {
+      const tree = render({ initialChat: { assistant: { name: '布局顾问', prompt: '检查动线' }, knowledgeEnabled: false } });
+      const column = tree.find(n => n.type === CloverChatColumn)!;
+      const props = (column.props.composerTools as ReactElement<{ enabled: boolean; value: { name: string } }>).props;
+      expect(props.value.name).toBe('布局顾问');
+      expect(props.enabled).toBe(false);
+      const [style] = column.props.renderStyles as { id: string }[];
+      (column.props.onPreviewStyle as (id: string) => void)(style.id);
+      const next = render();
+      expect(next.find(n => n.type === RenderStudio)?.props.request).toEqual({ style });
+      expect(next.some(n => n.type === PlanCanvas || n.type === CanvasRail)).toBe(false);
+      expect(state.change).not.toHaveBeenCalled();
+      (next.find(n => n.type === CloverChatColumn)!.props.onSelectObject as () => void)();
+      expect(render().some(n => n.type === PlanCanvas)).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
   it.each(['2d', '3d'])('%s 左栏与竖条共用选择开关，关闭时清除选区，再点恢复', view => {
     state.values[2] = { ...initialSceneState, view };

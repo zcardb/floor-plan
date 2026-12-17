@@ -1,0 +1,77 @@
+import type { Design } from "@/lib/floor-plan/types";
+import type { Content, MessageContext } from "./protocol";
+
+export const QUEUE_LIMIT = 10;
+export interface QueuedTurn {
+  id: string;
+  model: string;
+  payload: Content;
+  /** 捕获入队时的小助手与知识开关；户型参数由出队时的工作台提供。 */
+  prepareMessage?: (query: string, design: Design, signal: AbortSignal) => Promise<MessageContext>;
+}
+
+interface QueueState {
+  items: QueuedTurn[];
+  paused: boolean;
+  /** 已发送但尚未结束的前一轮。切换会话后仍需识别该轮的失败回放。 */
+  predecessor?: string;
+}
+
+export interface QueueControls extends QueueState {
+  submitting: string | null;
+  awaitingDecision: boolean;
+  setPaused: (paused: boolean) => void;
+  remove: (id: string) => void;
+}
+
+/** 仅保留非空队列。与评论草稿使用相同的账号 / 项目 / 会话键，不落盘、不跨标签页。 */
+const waiting = new Map<string, QueueState>();
+
+export function messageQueue(scope: string) {
+  let state: QueueState = waiting.get(scope) ?? { items: [], paused: false };
+  const listeners = new Set<() => void>();
+  const commit = (next: QueueState) => {
+    state = next.items.length ? next : { items: [], paused: false };
+    if (state.items.length) waiting.set(scope, state);
+    else waiting.delete(scope);
+    listeners.forEach(listener => listener());
+  };
+  return {
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    read: () => state,
+    enqueue(item: QueuedTurn, predecessor?: string) {
+      if (state.items.length >= QUEUE_LIMIT || state.items.some(existing => existing.id === item.id)) return false;
+      commit({ ...state, items: [...state.items, item], predecessor: state.predecessor ?? predecessor });
+      return true;
+    },
+    acknowledge(id: string) {
+      if (state.items[0]?.id === id) commit({ ...state, predecessor: id, items: state.items.slice(1) });
+    },
+    finish(id: string, failed: boolean) {
+      if (state.predecessor === id) commit({ ...state, predecessor: undefined, paused: failed || state.paused });
+    },
+    setPaused(paused: boolean) {
+      if (state.items.length && paused !== state.paused) commit({ ...state, paused });
+    },
+    remove(id: string) {
+      const item = state.items.find(entry => entry.id === id);
+      if (item) commit({ ...state, items: state.items.filter(entry => entry.id !== id) });
+      return item;
+    },
+  };
+}
+
+/** 只在轮到这条消息时生成查询文本，不在排队项中保存知识库或户型快照。 */
+export function messageQuery(payload: Content) {
+  const { text, comments, quotes = [] } = payload;
+  return [text, ...comments.map(c => c.targetLabel + " " + c.text), ...quotes.map(q => q.comment + " " + q.text)]
+    .join("\n").trim().slice(0, 2000);
+}
+
+export function queuedSummary({ payload }: QueuedTurn) {
+  return payload.text.trim() || payload.comments[0]?.text.trim() || payload.quotes?.[0]?.comment.trim() ||
+    payload.quotes?.[0]?.text || (payload.comments.length ? `${payload.comments.length} 条评论` : `${payload.images.length} 张图片`);
+}

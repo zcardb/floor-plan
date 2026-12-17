@@ -1,0 +1,43 @@
+.clover-assistant-trigger { position: relative; width: var(--ctl-md); height: var(--ctl-md); }
+.clover-assistant-trigger:disabled { opacity: .65; cursor: not-allowed; }
+.clover-composer-bar:has(.clover-assistant-trigger):has(.clover-submit > :nth-child(2)) .clover-select-tool > span {
+  display: none;
+}
+.clover-assistant-trigger:is([data-state="open"], [data-active="true"]) {
+  background: hsl(var(--accent));
+  color: hsl(var(--primary));
+}
+.clover-assistant-trigger[data-enabled="true"]::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: hsl(var(--success));
+  position: absolute;
+  top: 4px;
+  right: 4px;
+}
+.toolbar-menu.clover-assistant-menu {
+  width: min(240px, calc(100vw - 24px));
+  max-height: min(400px, var(--radix-dropdown-menu-content-available-height));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.clover-assistant-menu [role="menuitem"] > span {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.clover-assistant-menu [role="menuitem"][data-active] {
+  color: hsl(var(--primary));
+  background: hsl(var(--accent));
+}
+.clover-assistant-menu [role="menuitemcheckbox"] { padding-left: var(--ctl-md); }
+.clover-assistant-menu .list-load-more {
+  min-height: var(--ctl-sm);
+  margin: 0;
+  font-size: var(--fs-meta);
+}

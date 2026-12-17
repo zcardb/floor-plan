@@ -1,6 +1,6 @@
 import { reconnectDelay } from "@/lib/state-machine";
 import { connectionMachine, type ConnectionState, type ConnectionEvent } from "../model/connection";
-import { encodeClientMessage, parseServerMessage, type ClientMessage, type ServerMessage } from "../model/protocol";
+import { encodeClientMessage, parseServerMessage, type ClientMessage, type ServerMessage, type DraftTurn } from "../model/protocol";
 import { requestSessionTicket, type ChatSession } from "./session";
 
 type Listener = {
@@ -9,6 +9,13 @@ type Listener = {
   onState: (state: ConnectionState, reason: string) => void;
   onEvent: (event: ServerMessage) => void;
 };
+
+// Only new cloud projects get a transcript. Keep it in memory until that session acknowledges it.
+const seeds = new Map<string, { turns: DraftTurn[]; sessionId?: string }>();
+export function seedDraft(projectId: string, transcript: DraftTurn[]) {
+  const turns = transcript.slice(-12).map(({ role, text }) => ({ role, text: text.slice(0, 4000) }));
+  if (turns.length) seeds.set(projectId, { turns });
+}
 
 /** One instance per mounted project. Only the server's persisted acknowledgement clears the outbox. */
 export function openChat(projectId: string, listener: Listener, sessionId?: string) {
@@ -86,6 +93,8 @@ export function openChat(projectId: string, listener: Listener, sessionId?: stri
       return transition("fail", outcome.message);
     }
     sessionId = outcome.session.id;
+    const draft = seeds.get(projectId);
+    if (draft && !draft.sessionId) draft.sessionId = sessionId;
     listener.onSession?.(outcome.session);
     transition("ticket");
     try {
@@ -132,6 +141,9 @@ export function openChat(projectId: string, listener: Listener, sessionId?: stri
           clearTimeout(timer);
           initialized = true;
           failures = 0;
+          if (draft && draft.sessionId === sessionId && !latest) {
+            ws.send(encodeClientMessage({ v: 1, type: "seed_draft", turns: draft.turns }));
+          }
           transition("open");
           for (const frame of pending.values()) ws.send(frame);
           heartbeat = setInterval(() => {
@@ -142,6 +154,7 @@ export function openChat(projectId: string, listener: Listener, sessionId?: stri
         }
         if (msg.seq <= latest) return;
         latest = msg.seq;
+        if (draft && draft.sessionId === sessionId) seeds.delete(projectId);
         if ("turnId" in msg) pending.delete(msg.turnId);
         if (msg.type === "action_result") pending.delete(msg.actionId);
         if (msg.type === "comment_update") pending.delete(msg.commentId);

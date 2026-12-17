@@ -1,18 +1,18 @@
 import { useLayoutEffect, useRef, useState, type HTMLAttributes, type ReactNode } from "react";
 import {
-  ArrowUp, Check, ChevronDown, ImagePlus, Loader2, MapPin, MousePointer2, PanelLeftClose, Plus, RefreshCw, SlidersHorizontal, Square, X,
+  ArrowUp, ImagePlus, ListPlus, Loader2, MapPin, MousePointer2, PanelLeftClose, Plus, RefreshCw, SlidersHorizontal, Square, X,
 } from "lucide-react";
-import {
-  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import { notify } from "@/lib/notify";
 import { CONNECTION_LABELS } from "../model/connection";
 import { COMMENT_LIMITS, screenImages, sendIntent } from "../model/comments";
 import { CHAT_LIMITS } from "../model/chat";
-import { CHAT_MODELS, IMAGE_MODEL, findChatModel } from "../model/models";
+import { QUEUE_LIMIT } from "../model/message-queue";
+import { IMAGE_MODEL } from "../model/models";
 import type { CloverAgent } from "../hooks/use-clover-agent";
 import { ChatButton, DropHint, Images } from "./chat-controls";
-import { ChatThread } from "./chat-thread";
+import { ChatModelMenu } from "./chat-model-menu";
+import { ChatThread, type StylePreviewProps } from "./chat-thread";
+import { MessageQueue } from "./message-queue";
 import { PendingQuotes, QuoteSelection } from "./chat-quotes";
 import { NewSession, SessionList } from "./session-menu";
 import "./clover-chat.css";
@@ -45,10 +45,13 @@ function useImageDrop(add: (files: File[]) => void) {
   return { handlers, dragging };
 }
 
-export interface CloverChatColumnProps {
+export interface CloverChatColumnProps extends StylePreviewProps {
   /** 工作台传入项目切换菜单，避免对话模块依赖编辑器路由。 */
   renderProjectMenu?: (options: { triggerTitle: string; history: ReactNode }) => ReactNode;
   agent: CloverAgent;
+  composerTools?: ReactNode;
+  discussion?: { image: File; caption: string };
+  onDiscussionAdded?: () => void;
   loggedIn: boolean;
   login: () => void;
   onCollapse?: () => void;
@@ -113,32 +116,6 @@ function AddImages({ add, disabled, hint, children }: { add: (files: File[]) => 
   );
 }
 
-function ModelMenu({ agent, disabled }: { agent: CloverAgent; disabled: boolean }) {
-  const selected = findChatModel(agent.model) ?? CHAT_MODELS[0];
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <button type="button" className="clover-model-trigger" aria-label={`选择模型：${selected.name}`} disabled={disabled}>
-          <span>{selected.name}</span><ChevronDown size={13} aria-hidden="true" />
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent className="toolbar-menu clover-model-menu" side="top" align="end" sideOffset={8} collisionPadding={12}>
-        <DropdownMenuLabel className="project-menu-heading">选择模型</DropdownMenuLabel>
-        {CHAT_MODELS.map(({ id, name }) => {
-          const active = selected.id === id;
-          return (
-            <DropdownMenuItem key={id} aria-current={active || undefined} data-active={active || undefined}
-              disabled={disabled} onSelect={() => agent.setModel(id)}>
-              {id === IMAGE_MODEL ? name + " · 文生图" : name}
-              {active && <Check size={15} aria-hidden="true" />}
-            </DropdownMenuItem>
-          );
-        })}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
 function useGrowingInput(text: string) {
   const input = useRef<HTMLTextAreaElement>(null);
   useLayoutEffect(() => {
@@ -152,7 +129,7 @@ function useGrowingInput(text: string) {
 
 export function CloverChatColumn(props: CloverChatColumnProps) {
   const { agent, loggedIn, login, onCollapse, onLocate } = props;
-  const { pending, busy, connection } = agent;
+  const { pending, busy, connection, queue } = agent;
   const [draft, setDraft] = useState(agent.composerDraft);
   const [sending, setSending] = useState(false);
   const { text, files, quotes = [] } = draft;
@@ -180,7 +157,22 @@ export function CloverChatColumn(props: CloverChatColumnProps) {
   };
   const { dragging, handlers } = useImageDrop(addImages);
   const imageMode = agent.model === IMAGE_MODEL;
-  const problem = imageMode && (pending.length || quotes.length || files.length) ? "文生图仅支持文字，切换对话模型可一并发送附件"
+  const added = useRef<File | null>(null);
+  useLayoutEffect(() => {
+    const item = props.discussion;
+    if (!item || added.current === item.image || sending) return;
+    added.current = item.image;
+    const { rejected } = screenImages(0, [item.image]);
+    if (full || rejected.length) notify.fail(full ? imageLimit : rejected[0]);
+    else {
+      update({ text: [text, item.caption].filter(Boolean).join("\n"), files: [...files, item.image] });
+      input.current?.focus();
+    }
+    props.onDiscussionAdded?.();
+  });
+  const queueing = busy || queue.awaitingDecision || queue.items.length > 0;
+  const problem = queue.items.length >= QUEUE_LIMIT ? `每个对话最多排队 ${QUEUE_LIMIT} 条消息`
+    : imageMode && (pending.length || quotes.length || files.length) ? "文生图仅支持文字，切换对话模型可一并发送附件"
     : imageMode && text.length > 2000 ? "文生图描述限 2000 字"
     : text.length > CHAT_LIMITS.maxTextLength ? `最多输入 ${CHAT_LIMITS.maxTextLength} 字`
     : totalImages > CHAT_LIMITS.maxImages ? imageLimit
@@ -189,12 +181,12 @@ export function CloverChatColumn(props: CloverChatColumnProps) {
   const intent = sendIntent({ loggedIn, connection, pending: pending.length + files.length + quotes.length + Number(!!text.trim()) });
   const disabled = !!problem || sending || agent.sessions.loading || intent === "disabled";
   const sessionReason = !loggedIn ? "登录后可管理对话"
-    : busy || sending ? "本轮回复结束或停止后可切换对话"
+    : queue.submitting || sending ? "消息发出后可切换对话"
     : agent.sessions.loading ? "正在更新对话"
     : !agent.sessions.current ? agent.reason || "对话尚未连接" : "";
   const title = loggedIn && agent.sessions.current?.title || "设计对话";
   const send = async () => {
-    if (disabled || busy) return;
+    if (disabled) return;
     if (intent === "login") return login();
     setSending(true);
     try {
@@ -227,20 +219,23 @@ export function CloverChatColumn(props: CloverChatColumnProps) {
         <NewSession sessions={agent.sessions} reason={sessionReason} />
         {onCollapse && <ChatButton label="收起对话栏" onClick={onCollapse}><PanelLeftClose size={17} /></ChatButton>}
       </header>
-      <ChatThread agent={agent} onLocate={onLocate} onSelect={suggestion => {
-        if (sending) return;
-        update({ text: text.trim() ? `${text}\n${suggestion}` : suggestion });
-        input.current?.focus();
-      }} />
+      <ChatThread agent={agent} onLocate={onLocate} renderStyles={props.renderStyles} onPreviewStyle={props.onPreviewStyle}
+        onSelect={suggestion => {
+          if (sending) return;
+          update({ text: text.trim() ? `${text}\n${suggestion}` : suggestion });
+          input.current?.focus();
+        }} />
       {!sending && <QuoteSelection disabled={quotes.length >= 10} onAdd={quote => {
         update({ quotes: [...quotes, quote] });
       }} />}
       <footer className="clover-footer">
+        <MessageQueue queue={queue} />
         <ConnectionNote {...props} />
         {imageMode && !problem && <p className="clover-note">文生图 · 发送将消耗图片生成额度</p>}
         {problem && <p className="clover-problem" role="alert">{problem}</p>}
-        <fieldset className="clover-composer" aria-label="发送消息" disabled={sending} {...handlers}>
+        <fieldset className="clover-composer" aria-label="发送消息" {...handlers}>
           {dragging && <DropHint />}
+          <fieldset className="clover-input-area" disabled={sending}>
           {pending.length > 0 && <p className="clover-pending-count" role="status">{pending.length} 条评论待发送</p>}
           {(pending.length > 0 || files.length > 0 || quotes.length > 0) && (
             <div className="clover-attachments">
@@ -258,25 +253,28 @@ export function CloverChatColumn(props: CloverChatColumnProps) {
               void send();
             }} />
           {text.length >= CHAT_LIMITS.maxTextLength * 0.9 && <span className="clover-char-count">{text.length}/{CHAT_LIMITS.maxTextLength}</span>}
+          </fieldset>
           <div className="clover-composer-bar">
-            <AddImages add={addImages} disabled={full} hint={full ? imageLimit : undefined} />
+            <AddImages add={addImages} disabled={full || sending} hint={full ? imageLimit : undefined} />
             {props.onSelectObject && (
               <ChatButton label="选择" hint={props.selectionActive ? "关闭选择" : "开启选择"}
                 className="clover-select-tool" aria-pressed={!!props.selectionActive} onClick={props.onSelectObject}>
                 <MousePointer2 size={16} strokeWidth={1.75} /><span>选择</span>
               </ChatButton>
             )}
-            <ModelMenu agent={agent} disabled={busy || sending || agent.sessions.loading} />
+            {props.composerTools}
+            <ChatModelMenu value={agent.model} onChange={agent.setModel} disabled={busy || sending || agent.sessions.loading} />
             <div className="clover-submit">
-              {busy ? (
+              {busy && (
                 <ChatButton className="clover-send" label="停止生成" onClick={agent.cancel} disabled={connection !== "online"}>
                   <Square size={12} fill="currentColor" />
                 </ChatButton>
-              ) : (
-                <ChatButton className="clover-send" label="发送" disabled={disabled} onClick={send}
-                  hint={problem || (sending ? "正在发送" : !loggedIn ? "登录后发送" : connection !== "online" ? CONNECTION_LABELS[connection] : disabled ? "请输入消息" : "发送")}
+              )}
+              {(!busy || (!sending && intent === "send")) && (
+                <ChatButton className="clover-send" label={queueing ? "加入队列" : "发送"} disabled={disabled} onClick={send}
+                  hint={problem || (sending ? "正在发送" : !loggedIn ? "登录后发送" : connection !== "online" ? CONNECTION_LABELS[connection] : disabled ? "请输入消息" : queueing ? "加入队列" : "发送")}
                   shortcut={!disabled && loggedIn ? "Enter" : undefined}>
-                  {sending ? <Loader2 size={15} className="animate-spin" /> : <ArrowUp size={18} />}
+                  {sending ? <Loader2 size={15} className="animate-spin" /> : queueing ? <ListPlus size={17} /> : <ArrowUp size={18} />}
                 </ChatButton>
               )}
             </div>

@@ -17,6 +17,7 @@
 | `features/scene-3d/model/scene-materials.ts` | 一个渲染器一份环境贴图，以及本场景的材质副本（反射 + 发光件） |
 | `features/scene-3d/model/lighting.ts` | 昼夜参数、吸顶灯、大地面，以及 `applyLighting(rig, night)` |
 | `features/scene-3d/model/overview-camera.ts` | 按实际画布比例、户型外框和层高计算全屋斜视 / 俯视距离。侧栏变化时仅重算全景，不重置手动视角或漫游。按房间面积优先显示投影后不重叠的标签，窄画布仅显示房名。 |
+| `features/scene-3d/model/render-camera.ts` | 效果图视图专属的房内机位和镜头参数。相机候选须在房间内，并避开高柜和内洞；无法取景时回落到斜视。 |
 | `features/scene-3d/components/scene-3d.tsx` | 解析风格、搭建墙门窗地面天花、挂环境贴图、昼夜灯光、按需重建 |
 | `features/scene-3d/components/furniture-model-preview.tsx` | 单件家具的实时 3D 预览（家具详情 3D 视角、AI 3D 候选）：同一个 `buildFurniture`，默认风格（保留家具自身颜色），可拖动旋转、可截图；`compact` 用于候选卡片：同样可拖动旋转（按需重绘、无惯性和缩放，拖动后不触发卡片点击） |
 
@@ -63,6 +64,7 @@
 
 - 阴影保持 `PCFShadowMap` + `autoUpdate = false`，只在场景、光照或门变化时置 `needsUpdate`；`shadow.mapSize` 1024、`normalBias` 0.02，**不要动 `shadow.radius`**：取景 40 m、1024 时一个像素约 4 cm，半径一放大（≥ 2）采样范围就到了 ±8 cm，柜顶、桌面这类平面会出现自阴影条纹——衣柜顶线最明显。真要柔化阴影，得同时把贴图提到 2048 并加深深度偏移，那是另一处性能取舍，先别顺手改。
 - 风格切换走现有重建路径：墙门窗与家具的 effect 都依赖 `design.styleId`；昼夜切换不在这条路径上，只走 `applyLighting`。
+- `render-studio` 通过 `SceneOptions.photo` 启用效果图机位，复用编辑器的场景、几何、材质与灯光。仅在此模式下接受 `SceneHandle.shot(longEdge)`，按照预览宽高比重绘 PNG，完成后立即还原预览缓冲区；普通编辑器调用 `shot()` 的导出规则不变。
 - 几何随 `clear()` 释放，缓存材质在场景卸载时由 `disposeMaterials()` 释放，材质副本由 `createSceneMaterials().dispose()` 释放，环境贴图由 Scene3D 释放 `r.env`。
 
 ## 7. 必备测试

@@ -1,0 +1,82 @@
+import { describe, expect, it, vi } from "vitest";
+import { messageQuery, messageQueue, QUEUE_LIMIT, queuedSummary } from "../model/message-queue";
+import { CHAT_MODELS } from "../model/models";
+
+const turn = (id: string) => ({
+  id, model: CHAT_MODELS[0].id, payload: { text: id, comments: [], images: [] },
+});
+
+describe("会话队列", () => {
+  it("离开后前一轮失败，重新进入时暂停；手动恢复后不受旧失败回放影响", () => {
+    const key = "owner:plan:away";
+    const first = messageQueue(key);
+    first.enqueue(turn("wait"), "predecessor");
+    const restored = messageQueue(key);
+    restored.finish("unrelated", true);
+    expect(restored.read().paused).toBe(false);
+    restored.finish("predecessor", true);
+    expect(restored.read().paused).toBe(true);
+    restored.setPaused(false);
+    restored.finish("predecessor", true);
+    expect(restored.read().paused).toBe(false);
+    expect(restored.read().items).toEqual([turn("wait")]);
+  });
+
+  it("队首收到回执后接替上一轮，离开时失败仍阻止下一条出队", () => {
+    const key = "owner:plan:queued";
+    const queue = messageQueue(key);
+    queue.enqueue(turn("second"), "first");
+    queue.enqueue(turn("third"), "first");
+    queue.finish("first", false);
+    queue.acknowledge("second");
+    const restored = messageQueue(key);
+    restored.finish("first", true);
+    expect(restored.read().paused).toBe(false);
+    restored.finish("second", true);
+    expect(restored.read().paused).toBe(true);
+    expect(restored.read().items).toEqual([turn("third")]);
+  });
+
+  it("分会话保留暂停状态、顺序和模型，移除最后一条后回到可发送状态", () => {
+    const a = messageQueue("owner:plan:a");
+    const listener = vi.fn();
+    const stop = a.subscribe(listener);
+    expect(a.enqueue(turn("first"))).toBe(true);
+    expect(a.enqueue(turn("first"))).toBe(false);
+    a.setPaused(true);
+    a.enqueue({ ...turn("second"), model: CHAT_MODELS[1].id });
+    expect(listener).toHaveBeenCalledTimes(3);
+    stop();
+    expect(messageQueue("owner:plan:b").read().items).toEqual([]);
+    expect(messageQueue("other:plan:a").read().items).toEqual([]);
+    expect(messageQueue("owner:other:a").read().items).toEqual([]);
+    const restored = messageQueue("owner:plan:a");
+    expect(restored.read().paused).toBe(true);
+    expect(restored.read().items.map(item => item.id)).toEqual(["first", "second"]);
+    expect(restored.remove("first")).toEqual(turn("first"));
+    expect(restored.remove("first")).toBeUndefined();
+    expect(restored.read().items[0].model).toBe(CHAT_MODELS[1].id);
+    restored.remove("second");
+    expect(messageQueue("owner:plan:a").read()).toEqual({ paused: false, items: [] });
+  });
+
+  it("队列满时保留已有消息，移除后可继续添加", () => {
+    const queue = messageQueue("capacity");
+    for (let i = 0; i < QUEUE_LIMIT; i++) expect(queue.enqueue(turn(String(i)))).toBe(true);
+    expect(queue.enqueue(turn("extra"))).toBe(false);
+    queue.remove("0");
+    expect(queue.enqueue(turn("extra"))).toBe(true);
+    expect(queue.read().items[QUEUE_LIMIT - 1].id).toBe("extra");
+  });
+
+  it("检索不携带 base64 图片，纯引用和图片也有可辨认的预览", () => {
+    const payload = {
+      text: "", images: ["data:image/jpeg;base64,xxx"], comments: [],
+      quotes: [{ id: "q", messageId: "m", text: "书柜", comment: "换成原木" }],
+    };
+    expect(messageQuery(payload)).toBe("换成原木 书柜");
+    expect(messageQuery({ ...payload, text: "长".repeat(3000) })).toHaveLength(2000);
+    expect(queuedSummary({ ...turn("q"), payload })).toBe("换成原木");
+    expect(queuedSummary({ ...turn("p"), payload: { ...payload, quotes: [] } })).toBe("1 张图片");
+  });
+});

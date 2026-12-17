@@ -64,6 +64,9 @@
 | 顶栏保存与导出 | `features/editor`：`ExportMenu`（`saveState`） | 登录后主按钮；游客为副按钮，右侧另有主按钮「登录」 |
 | AI 对话侧栏 | `features/ai-design`：`AiChatPanel`（lazy） | 复用 `AiComposer`；竖条入口暂时隐藏 |
 | 左侧设计对话与批量评论 | `features/clover-agent`：`CloverChatColumn`、`CommentComposer`（lazy）、`useCloverAgent` | 项目菜单下方为会话历史；对象评论与回复引文先加入待发区，再整批发送 |
+| 首页与编辑器模型/助手 | `features/clover-agent`：`ChatModelMenu`、`AssistantMenu` | 首页传 plan，仅列可生成户型的对话模型。小助手不覆盖模型，知识开关在助手菜单 |
+| 知识与报价检索 | `features/knowledge`：`KnowledgeManager`、`retrieveKnowledge` | 按登录账号检索，项目场景传入实时目录和计价上下文 |
+| 画布实时效果图 | `features/render-studio`：`RenderStudio`（lazy） | 与 2D、3D 并列，确认才应用风格，出图可添加到对话草稿 |
 | 侧栏里的 2–4 个互斥选项 | `features/editor`：`PanelSegmented` | 与「2D 平面 / 3D 场景」同一外观 |
 | 单行分类胶囊（溢出渐隐、滚轮横滑） | `components/cms`：`CmsFilterBar` | 管理页与侧栏共用；侧栏传 `compact` 变紧凑 |
 | 管理页页头 / 搜索 / 骨架屏 / 读取失败 | `components/cms`：`CmsPageHeader`、`CmsSearchField`、`CmsFilterGroup`、`ManagementLoading`、`LoadError` | 四个管理页共用 |

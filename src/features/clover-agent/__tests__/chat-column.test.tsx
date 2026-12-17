@@ -45,6 +45,7 @@ const agent = (overrides: Partial<CloverAgent> = {}): CloverAgent => ({
   loadOlder: vi.fn(),
   messages: [],
   busy: false,
+  queue: { items: [], paused: false, awaitingDecision: false, submitting: null, remove: vi.fn(), setPaused: vi.fn() },
   cancel: vi.fn(),
   retryTurn: vi.fn(),
   confirm: vi.fn(),
@@ -99,7 +100,7 @@ describe("CloverChatColumn", () => {
     expect(html).toMatch(/aria-label="新建对话"[^>]*disabled/);
   });
 
-  it("会话切换与新建只在已有会话时可用，生成中禁用", () => {
+  it("会话切换和新建在等待收讫时锁定，生成中可以切换", () => {
     const render = (props: Partial<CloverAgent>) => renderToStaticMarkup(
       <CloverChatColumn agent={agent({ connection: "online", ...props })} loggedIn login={vi.fn()}
         renderProjectMenu={({ triggerTitle, history }) => <><button>{triggerTitle}</button>{history}</>} />,
@@ -110,8 +111,10 @@ describe("CloverChatColumn", () => {
     const offline = render({ sessions: { ...agent().sessions, current: null } });
     expect(offline).toContain(">设计对话</button>");
     expect(offline).toMatch(/<input(?=[^>]*搜索历史对话)[^>]*disabled/);
-    expect(render({ busy: true })).toContain("本轮回复结束或停止后可切换对话");
-    expect(render({ busy: true })).toMatch(/<button(?=[^>]*新建对话)[^>]*disabled/);
+    expect(render({ busy: true })).not.toMatch(/<button(?=[^>]*新建对话)[^>]*disabled/);
+    const inFlight = render({ busy: true, queue: { ...agent().queue, submitting: "waiting" } });
+    expect(inFlight).toContain("消息发出后可切换对话");
+    expect(inFlight).toMatch(/<button(?=[^>]*新建对话)[^>]*disabled/);
   });
 
   it("对话历史每页 10 条；第 11 条出现时才挂载滚动哨兵，并支持重命名和重试", () => {
@@ -171,7 +174,7 @@ describe("CloverChatColumn", () => {
     expect(renderText(long)).toMatch(/aria-label="发送"[^>]*disabled/);
   });
 
-  it("串联用户评论、工具、流式回复；生成中只有停止入口", () => {
+  it("串联用户评论、工具、流式回复；生成中无新输入时只有停止入口", () => {
     const html = renderToStaticMarkup(<CloverChatColumn agent={agent({
       connection: "online", busy: true, messages: [
         { id: "u", role: "user", text: "还有这个", comments: [{ ...pendingComment, imageUrls: [] }] },
@@ -186,6 +189,55 @@ describe("CloverChatColumn", () => {
     expect(html).not.toContain("你好，我是小筑");
     expect(html).toContain('aria-label="小筑"');
     expect(html).toContain("处理过程");
+  });
+
+  it("回复完成后只预览确实提到的风格，嵌套名称取最长匹配，按首次提及顺序最多三个", () => {
+    const renderStyles = ["原木", "法式", "北欧", "北欧原木", "奶油风", "新中式"].map(name => ({ id: name, name }));
+    const html = renderToStaticMarkup(<CloverChatColumn agent={agent({ messages: [{
+      id: "reply", role: "assistant", status: "succeeded", text: "效果图推荐北欧原木、奶油风，再比较北欧原木、法式和新中式。",
+    }] })} loggedIn login={vi.fn()} renderStyles={renderStyles} onPreviewStyle={vi.fn()} />);
+    expect(html.match(/aria-label="预览效果：[^"]+"/g)).toEqual([
+      'aria-label="预览效果：北欧原木"', 'aria-label="预览效果：奶油风"', 'aria-label="预览效果：法式"',
+    ]);
+    expect(html).not.toContain('aria-label="预览效果"');
+  });
+
+  it("无真实名称时只为本轮明确的效果图请求展示普通预览；不为其它轮次、失败或生成中回复补入口", () => {
+    const messages: CloverAgent["messages"] = [
+      { id: "one", role: "user", text: "我想看装修效果图" },
+      { id: "tool", role: "tool", text: "已读取当前设计", status: "succeeded" },
+      { id: "answer", role: "assistant", text: "试试没有列入目录的海岛风。", status: "succeeded" },
+      { id: "two", role: "user", text: "造价呢" },
+      { id: "plain", role: "assistant", text: "还需要补充单价。", status: "succeeded" },
+      { id: "failed", role: "assistant", text: "渲染图", status: "failed" },
+      { id: "live", role: "assistant", text: "北欧", status: "running" },
+    ];
+    const render = (onPreviewStyle?: (id?: string) => void) => renderToStaticMarkup(<CloverChatColumn
+      agent={agent({ messages })} loggedIn login={vi.fn()} renderStyles={[{ id: "nordic", name: "北欧" }]}
+      onPreviewStyle={onPreviewStyle} />);
+    const preview = vi.fn();
+    expect(render(preview).match(/aria-label="预览效果[^"]*"/g)).toEqual(['aria-label="预览效果"']);
+    expect(preview).not.toHaveBeenCalled();
+    expect(render()).not.toContain("预览效果");
+  });
+
+  it("生成中可追加到队列、不影响停止；提案和暂停时留在队列", () => {
+    const items = ["客厅", "书房"].map(text => ({
+      id: text, model: CHAT_MODELS[0].id, payload: { text, comments: [], images: [] },
+    }));
+    const html = (paused: boolean, awaitingDecision: boolean) => renderToStaticMarkup(<CloverChatColumn
+      agent={agent({
+        busy: !awaitingDecision, connection: "online",
+        composerDraft: { text: "继续调整", files: [] },
+        queue: { ...agent().queue, items, paused, awaitingDecision },
+      })} loggedIn login={vi.fn()} />);
+    const running = html(false, false);
+    expect(running).toContain('aria-label="停止生成"');
+    expect(running).toContain('aria-label="加入队列"');
+    expect(running).toContain('aria-label="暂停队列"');
+    expect(running).toContain('aria-label="移除排队消息 2"');
+    expect(html(true, false)).toContain('aria-label="恢复队列"');
+    expect(html(false, true)).toContain("等待处理提案");
   });
 
   it("长历史仅挂载可见区附近的消息，向上加载时禁用重复请求", () => {

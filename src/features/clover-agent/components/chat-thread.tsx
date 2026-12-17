@@ -1,7 +1,7 @@
 import { lazy, memo, Suspense, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
-  ArrowDown, ArrowUpLeft, Armchair, Check, ChevronRight, CircleAlert, Copy, Loader2, MapPin,
+  ArrowDown, ArrowUpLeft, Armchair, Camera, Check, ChevronRight, CircleAlert, Copy, Loader2, MapPin,
   PackageOpen, PencilRuler, RotateCcw, Route, X,
 } from "lucide-react";
 import { AiIcon } from "@/components/ai-icon/ai-icon";
@@ -70,9 +70,50 @@ function ToolMessage({ message, expanded, onToggle }: { message: ChatMessage; ex
   );
 }
 
-interface Context {
+export interface StylePreviewProps {
+  renderStyles?: { id: string; name: string }[];
+  onPreviewStyle?: (styleId?: string) => void;
+}
+
+interface Context extends StylePreviewProps {
   agent: CloverAgent;
   onLocate?: (id: string) => void;
+}
+
+function StylePreviews({ renderStyles = [], onPreviewStyle, messages, index }: StylePreviewProps & {
+  messages: ChatMessage[]; index: number;
+}) {
+  if (!onPreviewStyle || messages[index].status !== "succeeded") return null;
+  const text = messages[index].text;
+  // 只接受当前目录中的实际名称。例如「北欧原木」不能同时匹配「北欧」和「原木」。
+  const hits = renderStyles.flatMap(({ name, id }) => {
+    const start = text.indexOf(name);
+    return id && name.trim() && start >= 0 ? [{ name, id, start }] : [];
+  }).sort((a, b) => a.start - b.start || b.name.length - a.name.length);
+  const choices: typeof hits = [];
+  let end = 0;
+  for (const hit of hits) {
+    if (hit.start < end || choices.some(item => item.id === hit.id)) continue;
+    choices.push(hit);
+    end = hit.start + hit.name.length;
+    if (choices.length === 3) break;
+  }
+  if (choices.length) return choices.map(({ id, name }) => (
+    <button key={id} type="button" className="clover-link-button" aria-label={`预览效果：${name}`}
+      onClick={() => onPreviewStyle(id)}>
+      <Camera size={14} aria-hidden="true" />预览{name}
+    </button>
+  ));
+  let user = index - 1;
+  while (user >= 0 && messages[user].role !== "user") user--;
+  const request = messages[user];
+  const prompt = [text, request?.text, ...(request?.comments?.map(c => c.text) ?? []),
+    ...(request?.quotes?.map(q => q.comment) ?? [])].join("\n");
+  return /效果图|渲染图|渲染效果/.test(prompt) ? (
+    <button type="button" className="clover-link-button" aria-label="预览效果" onClick={() => onPreviewStyle()}>
+      <Camera size={14} aria-hidden="true" />预览效果
+    </button>
+  ) : null;
 }
 
 function SentComment({ comment, agent, onLocate }: Context & { comment: CommentPayload }) {
@@ -145,7 +186,7 @@ function Proposal({ message, agent }: { message: ChatMessage; agent: CloverAgent
   );
 }
 
-function Message({ message, agent, onLocate }: Context & { message: ChatMessage }) {
+function Message({ message, agent, onLocate, index, ...preview }: Context & { message: ChatMessage; index: number }) {
   const { role, text, status } = message;
   switch (role) {
     case "user":
@@ -174,7 +215,10 @@ function Message({ message, agent, onLocate }: Context & { message: ChatMessage 
               <Suspense fallback={<p>{text}</p>}><ChatMarkdown text={text} /></Suspense>
             </ErrorBoundary>
           </div>
-          {status !== "running" && <CopyMessage text={text} />}
+          {status !== "running" && <div className="clover-reply-actions">
+            <CopyMessage text={text} />
+            <StylePreviews {...preview} messages={agent.messages} index={index} />
+          </div>}
         </article>
       ) : null;
     case "proposal": return <Proposal message={message} agent={agent} />;
@@ -194,7 +238,7 @@ function Message({ message, agent, onLocate }: Context & { message: ChatMessage 
 }
 
 /** 使用持久消息 ID 做锚点。prepend 和流式增高交由同一套测量处理，避免再次手动补偿滚动偏移。 */
-const Transcript = memo(function Transcript({ agent, onLocate }: Context) {
+const Transcript = memo(function Transcript({ agent, onLocate, ...preview }: Context) {
   const viewport = useRef<HTMLDivElement>(null);
   const { messages, busy, hasOlder, loadingOlder, loadOlder } = agent;
   const [following, setFollowing] = useState(true);
@@ -256,7 +300,7 @@ const Transcript = memo(function Transcript({ agent, onLocate }: Context) {
                 {message.role === "tool" ? (
                   <ToolMessage message={message} expanded={expanded.get(message.id)}
                     onToggle={open => setExpanded(prev => new Map(prev).set(message.id, open))} />
-                ) : <Message message={message} agent={agent} onLocate={onLocate} />}
+                ) : <Message message={message} agent={agent} onLocate={onLocate} index={row.index} {...preview} />}
                 {waiting && row.index === messages.length - 1 && (
                   <div className="clover-waiting" role="status">
                     <Loader2 size={14} className="animate-spin" />
@@ -277,10 +321,10 @@ const Transcript = memo(function Transcript({ agent, onLocate }: Context) {
   );
 });
 
-export function ChatThread({ agent, onLocate, onSelect }: Context & { onSelect: (text: string) => void }) {
+export function ChatThread({ agent, onLocate, onSelect, ...preview }: Context & { onSelect: (text: string) => void }) {
   return (
     <div className="clover-thread">
-      {agent.messages.length > 0 ? <Transcript agent={agent} onLocate={onLocate} /> : (
+      {agent.messages.length > 0 ? <Transcript agent={agent} onLocate={onLocate} {...preview} /> : (
         <div className="clover-messages">
           {agent.busy ? <div className="clover-waiting" role="status"><Loader2 size={14} className="animate-spin" />正在发送</div>
             : <Starters onSelect={onSelect} />}

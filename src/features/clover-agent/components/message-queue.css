@@ -1,0 +1,31 @@
+.clover-queue {
+  min-width: 0;
+  font-size: var(--fs-control);
+}
+.clover-queue header, .clover-queue li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--ctl-sm);
+  padding-left: 4px;
+}
+.clover-queue header {
+  color: hsl(var(--muted-foreground));
+  font-size: var(--fs-meta);
+}
+.clover-queue ol {
+  max-height: min(13dvh, 3 * var(--ctl-sm));
+  overflow-y: auto;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+}
+.clover-queue span {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.clover-queue li > svg { margin-right: 7px; color: hsl(var(--muted-foreground)); }
+.clover-queue li:hover { background: hsl(var(--secondary) / .6); border-radius: var(--ctl-radius-in); }
+.clover-composer .clover-input-area { display: contents; }

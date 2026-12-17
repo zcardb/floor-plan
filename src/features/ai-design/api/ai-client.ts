@@ -52,6 +52,11 @@ export interface AiRoomRequest extends AiRequestBase {
 
 /** 整户户型：长宽、几室几厅几卫都写在 description 里，尺寸由模型决定。 */
 export interface AiPlanRequest extends AiRequestBase {
+  draft?: {
+    assistant?: { name: string; prompt: string };
+    knowledge?: { title: string; snippet: string }[];
+    previous?: AiPlanSnapshot;
+  };
   /** 算法模板序列化出的整户标准答案。 */
   examples?: AiPlanExample[];
 }
@@ -60,9 +65,9 @@ export interface AiPlanRequest extends AiRequestBase {
 export const friendlyError = (message: string | undefined, fallback = "生成失败，请重试") =>
   message && /[\u4e00-\u9fa5]/.test(message) ? message : /fetch|network|Failed to send/i.test(message ?? "") ? "网络连接异常，请检查网络后重试" : fallback;
 
-async function invoke<T>(body: object): Promise<AiRequestResult<T>> {
+async function invoke<T>(body: object, signal?: AbortSignal): Promise<AiRequestResult<T>> {
   const supabase = await backend();
-  const { data, error } = await supabase.functions.invoke(AI_FUNCTION, { body });
+  const { data, error } = await supabase.functions.invoke(AI_FUNCTION, { body, signal });
   if (error instanceof FunctionsHttpError) {
     const value = await error.context.json().catch(() => ({}));
     throw new Error(friendlyError(value.message || value.error?.message || error.message));
@@ -78,7 +83,7 @@ export const generateRoomCandidate = (request: AiRoomRequest) =>
   invoke<{ items: { code: string; back: string; along?: number; gap?: number }[] }>({ mode: "room", ...request });
 
 /** 整户户型：一次请求出一个候选（内墙 + 门窗 + 家具）。 */
-export const generatePlanCandidate = (request: AiPlanRequest) => invoke<unknown>({ mode: "plan", ...request });
+export const generatePlanCandidate = (request: AiPlanRequest, signal?: AbortSignal) => invoke<unknown>({ mode: "plan", ...request }, signal);
 
 /** 记录候选被应用（生成历史留档，失败不阻塞编辑）。 */
 export async function markCandidateApplied(candidateId: string): Promise<void> {

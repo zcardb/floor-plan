@@ -2,7 +2,7 @@ import type { PageCounts, PageRequest, PageResult } from '@/lib/paging';
 import { backend } from './connection';
 
 /** 数据库里的列表函数（supabase/migrations）：返回值都是统一分页格式 { list, pagination, counts }。 */
-export type PageFunction = 'interior_project_page' | 'interior_library_page' | 'interior_assistant_page';
+export type PageFunction = 'interior_project_page' | 'interior_library_page' | 'interior_assistant_page' | 'interior_knowledge_page';
 
 /**
  * 调一个列表函数，取回一页。筛选条件放在 args 里（p_ 开头，与函数参数同名），页码与每页条数由 request 带入。

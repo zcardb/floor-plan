@@ -175,7 +175,7 @@ describe('工程交换图',()=>{
     await expect(parseDesignFile(file('a.dxf','0\nSECTION\n2\nENTITIES\n0\nENDSEC\n0\nEOF'))).rejects.toThrow('没有可识别的线条');
     await expect(parseDesignFile(file('a.json','{broken'))).rejects.toThrow('格式不正确');
     await expect(parseDesignFile(file('a.json','{"version":2}'))).rejects.toThrow();
-    await expect(parseDesignFile(file('big.json','{}',6*1024*1024))).rejects.toThrow('5 MB');
+    await expect(parseDesignFile(file('big.json','{}',11*1024*1024))).rejects.toThrow('10 MB');
     await expect(parseDesignFile(file('a.png','x'))).rejects.toThrow();
   });
   it('CAD 规范：图层颜色 / 线宽 / 线型，拆除墙虚线，墙体实心填充，圆形写成 CIRCLE，家具门窗写成图块',()=>{

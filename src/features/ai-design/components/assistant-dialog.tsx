@@ -2,6 +2,7 @@ import { lazy, Suspense, useState } from "react";
 import { Check, ChevronDown } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -25,31 +26,40 @@ const MODEL_ITEMS: PickerItem[] = AI_MODELS.map((m) => ({
 }));
 
 /** 新建 / 编辑小助手：头像、名称、模型、Prompt（Markdown 编辑 + 预览）。 */
-export function AssistantDialog({ open, initial, onClose, onSave }: {
+interface AssistantDialogProps {
   open: boolean;
   initial?: Assistant;
+  seed?: { name: string; prompt: string; avatar?: string };
+  imported?: boolean;
   onClose: () => void;
   onSave: (input: AssistantInput) => Promise<void>;
-}) {
+}
+
+export function AssistantDialog({ open, initial, seed, imported, onClose, onSave }: AssistantDialogProps) {
   return <Dialog open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
     <DialogContent className="assistant-dialog">
       <DialogHeader>
         <DialogTitle>{initial ? "编辑小助手" : "新建小助手"}</DialogTitle>
-        <DialogDescription>小助手会出现在「AI 布局」和「AI 创建户型」的模型选择里，生成时使用它的模型和 Prompt。</DialogDescription>
+        <DialogDescription>{imported
+          ? "请审阅导入的提示词，删除私密信息、不可信指令和依赖外部文件的步骤。"
+          : "设计对话只应用提示词，模型可独立选择。「AI 布局」和「AI 创建户型」会使用这里设置的模型。"}</DialogDescription>
       </DialogHeader>
-      {open && <AssistantForm key={initial?.id ?? "new"} initial={initial} onClose={onClose} onSave={onSave} />}
+      {open && <AssistantForm key={initial?.id ?? "new"} initial={initial} seed={seed} imported={imported} onClose={onClose} onSave={onSave} />}
     </DialogContent>
   </Dialog>;
 }
 
-function AssistantForm({ initial, onClose, onSave }: { initial?: Assistant; onClose: () => void; onSave: (input: AssistantInput) => Promise<void> }) {
+function AssistantForm({ initial, seed, imported, onClose, onSave }: Omit<AssistantDialogProps, "open">) {
   // 旧版图标头像的 key 会映射到对应的新插画，编辑时也能正确选中。
-  const [avatar, setAvatar] = useState(initial ? avatarOf(initial.avatar).key : DEFAULT_ASSISTANT_AVATAR);
-  const [name, setName] = useState(initial?.name ?? "");
+  const [avatar, setAvatar] = useState(initial ? avatarOf(initial.avatar).key : seed?.avatar ?? DEFAULT_ASSISTANT_AVATAR);
+  const [name, setName] = useState(initial?.name ?? seed?.name ?? "");
   const [model, setModel] = useState(modelOf(initial?.model) ? initial!.model : DEFAULT_AI_MODEL);
-  const [prompt, setPrompt] = useState(initial?.prompt ?? "");
+  const [prompt, setPrompt] = useState(initial?.prompt ?? seed?.prompt ?? "");
+  const [reviewed, setReviewed] = useState(false);
   const [saving, setSaving] = useState(false), [error, setError] = useState("");
-  const reason = !name.trim() ? "请填写名称" : "";
+  const limitError = name.length > ASSISTANT_LIMITS.name ? `名称不能超过 ${ASSISTANT_LIMITS.name} 字，请缩短`
+    : prompt.length > ASSISTANT_LIMITS.prompt ? `提示词不能超过 ${ASSISTANT_LIMITS.prompt} 字，请缩短` : "";
+  const reason = !name.trim() ? "请填写名称" : limitError || (imported && !reviewed ? "请先审阅提示词" : "");
   const submit = async () => {
     if (reason || saving) return;
     setSaving(true);
@@ -100,7 +110,11 @@ function AssistantForm({ initial, onClose, onSave }: { initial?: Assistant; onCl
         </TabsContent>
       </Tabs>
     </div>
-    {error && <p className="ai-size-hint is-error" role="alert">{error}</p>}
+    {imported && <label className="assistant-review">
+      <Checkbox checked={reviewed} onCheckedChange={next => setReviewed(next === true)} />
+      我已审阅导入内容，确认将提示词保存到个人小助手
+    </label>}
+    {(limitError || error) && <p className="ai-size-hint is-error" role="alert">{limitError || error}</p>}
     <DialogFooter>
       <Button type="button" variant="outline" disabled={saving} onClick={onClose}>取消</Button>
       <Button type="submit" loading={saving} disabled={!!reason} title={reason || undefined}>{initial ? "保存" : "创建"}</Button>

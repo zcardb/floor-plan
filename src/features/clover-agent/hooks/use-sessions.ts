@@ -17,9 +17,11 @@ function remembered(key: string) {
   try { return sessionStorage.getItem(key) || undefined; } catch { return undefined; }
 }
 
+// 默认对话的草稿和队列用 scope 作键。映射与草稿同生命周期，不能因工作台卸载而丢失。
+const defaults = new Map<string, string>();
+
 export function useSessions(projectId: string, scope: string) {
   const key = "clover:" + scope;
-  const first = useRef<string | undefined>(undefined);
   const [selected, setSelected] = useState<string | undefined>(() => remembered(key));
   const [current, setCurrent] = useState<ChatSession | null>(null);
   const [loading, setLoading] = useState(false);
@@ -27,13 +29,13 @@ export function useSessions(projectId: string, scope: string) {
   const [version, setVersion] = useState(0);
   const source = useCallback<SessionControls["source"]>((request, query) => sessionPage(projectId, request, query), [projectId]);
   const onSession = useCallback((session: ChatSession) => {
-    if (!selected) first.current = session.id;
+    if (!selected) defaults.set(scope, session.id);
     setCurrent(session);
-  }, [selected]);
+  }, [selected, scope]);
 
   function select(id: string, item: ChatSession | null) {
     if (current?.id === id) return;
-    const target = first.current === id ? undefined : id;
+    const target = defaults.get(scope) === id ? undefined : id;
     try {
       if (target) sessionStorage.setItem(key, target);
       else sessionStorage.removeItem(key);

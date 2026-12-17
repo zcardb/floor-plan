@@ -12,6 +12,8 @@ describe('页面级路由解析', () => {
     ['/projects', 'projects'],
     ['/furniture', 'furniture'],
     ['/assistants', 'assistants'],
+    ['/knowledge', 'knowledge'],
+    ['/knowledge/', 'knowledge'],
     ['/styles', 'styles'],
     ['/furniture/', 'furniture'],
   ])('已登录访问 %s 显示管理页 %s', (pathname, tab) => {
@@ -26,16 +28,18 @@ describe('页面级路由解析', () => {
     expect(view('/templates/reference', true)).toEqual({ kind: 'project', projectId: BUILTIN_PREFIX + 'reference' });
   });
 
-  it('已登录访问首页或不存在的模板，替换到项目管理', () => {
-    expect(view('/', true)).toEqual({ kind: 'redirect', to: PROJECTS_PATH });
+  it('已登录可从首页生成，游客编辑地址或不存在的模板替换到项目管理', () => {
+    expect(view('/', true)).toEqual({ kind: 'home' });
+    expect(view('/editor', true)).toEqual({ kind: 'redirect', to: PROJECTS_PATH });
     expect(view('/templates/not-a-template', true)).toEqual({ kind: 'redirect', to: PROJECTS_PATH });
   });
 
-  it('未登录只有首页可用', () => {
-    expect(view('/', false)).toEqual({ kind: 'guest' });
+  it('未登录可在首页输入，也可进入游客编辑器', () => {
+    expect(view('/', false)).toEqual({ kind: 'home' });
+    expect(view('/editor', false)).toEqual({ kind: 'guest' });
   });
 
-  it.each(['/projects', '/projects/abc-123', '/templates/reference', '/furniture', '/assistants', '/styles'])('未登录访问 %s 回到首页', pathname => {
+  it.each(['/projects', '/projects/abc-123', '/templates/reference', '/furniture', '/assistants', '/styles', '/knowledge'])('未登录访问 %s 回到首页', pathname => {
     expect(view(pathname, false)).toEqual({ kind: 'redirect', to: '/' });
   });
 });
@@ -45,6 +49,7 @@ describe('路径生成', () => {
     expect(cmsPath('projects')).toBe('/projects');
     expect(cmsPath('furniture')).toBe('/furniture');
     expect(cmsPath('assistants')).toBe('/assistants');
+    expect(cmsPath('knowledge')).toBe('/knowledge');
     expect(cmsPath('styles')).toBe('/styles');
     expect(cmsPath('unknown')).toBe('/projects');
   });

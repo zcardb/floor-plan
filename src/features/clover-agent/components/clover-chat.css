@@ -191,7 +191,14 @@
   opacity: 0;
 }
 .clover-user:is(:focus-within, :hover) > .clover-icon-button { opacity: 1; }
-.clover-assistant > .clover-icon-button { display: flex; margin: 4px 0 -4px -6px; }
+.clover-reply-actions { display: flex; flex-wrap: wrap; gap: 0 var(--sp-col); margin: 4px 0 -4px -6px; }
+.clover-reply-actions .clover-link-button {
+  min-height: var(--ctl-sm);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.clover-reply-actions svg { flex: none; }
 .clover-markdown > * + *, .clover-markdown li + li { margin-top: var(--sp-col); }
 .clover-markdown :is(h1, h2, h3, h4, h5, h6, strong) { font-weight: 600; }
 .clover-markdown :is(h1, h2, h3, h4, h5, h6):not(:first-child) { margin-top: var(--sp-group); }
@@ -346,37 +353,15 @@
   background: hsl(var(--secondary));
 }
 .clover-submit { margin-left: auto; font-size: var(--fs-meta); color: hsl(var(--muted-foreground)); }
-.clover-model-trigger {
-  display: flex;
-  align-items: center;
-  gap: 3px;
-  min-width: 0;
-  min-height: var(--ctl-md);
-  margin-left: auto;
-  padding: 0 5px;
-  border-radius: var(--ctl-radius-in);
-  color: hsl(var(--muted-foreground));
-  font-size: var(--fs-control);
-  font-weight: 500;
-}
-.clover-model-trigger:not(:disabled):is(:hover, [data-state="open"]) {
-  color: hsl(var(--foreground));
-  background: hsl(var(--secondary));
-}
-.clover-model-trigger:disabled { opacity: .65; }
-.clover-model-trigger span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.clover-model-trigger svg, .clover-model-trigger + .clover-submit { flex: none; }
-.clover-model-trigger + .clover-submit { margin-left: 0; }
+.clover-model-trigger + .clover-submit { flex: none; margin-left: 0; }
 .clover-footer .clover-composer-bar { min-width: 0; }
 .clover-footer .clover-composer-bar > :not(.clover-model-trigger) { flex-shrink: 0; }
-.clover-char-count { justify-self: end; color: hsl(var(--muted-foreground)); font-size: var(--fs-meta); }
-.clover-model-menu {
-  width: min(216px, calc(100vw - 24px));
-  max-height: min(420px, var(--radix-dropdown-menu-content-available-height));
-  overflow-y: auto;
-  scrollbar-width: thin;
+.clover-footer { container-type: inline-size; }
+@container (max-width: 326px) {
+  .clover-composer-bar { gap: 1px; }
+  .clover-select-tool { padding-inline: 2px; gap: 2px; }
 }
-.clover-model-menu [role="menuitem"] { justify-content: space-between; }
+.clover-char-count { justify-self: end; color: hsl(var(--muted-foreground)); font-size: var(--fs-meta); }
 .clover-send {
   display: grid;
   place-items: center;

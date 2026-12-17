@@ -4,9 +4,11 @@
 
 | Feature | 职责 | 公开入口（`index.ts`） | 依赖的其他 Feature |
 | --- | --- | --- | --- |
-| [editor](./editor/README.md) | 工作台：2D 画布编辑、浮动工具条、右侧侧栏、画布竖条、撤销与尺寸、保存与导出菜单；装配其余 Feature | `Workbench` | projects、account-library、ai-design、clover-agent、costs、decor-styles、dxf-import、report、scene-3d |
+| [editor](./editor/README.md) | 工作台：2D 画布编辑、浮动工具条、右侧侧栏、画布竖条、撤销与尺寸、保存与导出菜单；装配其余 Feature | `Workbench` | projects、account-library、ai-design、clover-agent、costs、decor-styles、dxf-import、report、scene-3d、render-studio、knowledge |
+| [render-studio](./render-studio/README.md) | 室内、斜视、俯视取景、风格预览、光照与本机图册 | `RenderStudio`（lazy） | scene-3d |
 | [projects](./projects/README.md) | 登录会话与项目保存（云端项目、游客草稿、自动保存）、项目管理页、项目菜单、新建项目 | `useProjects`、`projectPage`、`ProjectMenu`、`ProjectManager`（lazy）及类型 | ai-design、dxf-import |
 | [account](./account/README.md) | 登录 / 注册弹窗 | `AuthDialog`（lazy） | — |
+| [knowledge](./knowledge/README.md) | 账号知识库管理、Markdown 与文本导入、家具价格和装修风格检索 | `KnowledgeManager`（lazy）、`retrieveKnowledge`、`CatalogContext`、`KnowledgeHit` | account-library |
 | [account-library](./account-library/README.md) | 账号家具与材料库：家具管理页、自定义家具与材料、账号默认单价、编辑器家具库数据 | `useAccountLibrary`、`accountFurniturePage`、`AccountFurnitureLibrary`（lazy）、`CustomFurnitureDialog`（lazy） | ai-design、costs |
 | [costs](./costs/README.md) | 方案与成本侧栏、顶栏造价、单价与材料采购编辑 | `CostPanel`、`CostChip`、`PriceField`、`MaterialProcurementEditor` | — |
 | [decor-styles](./decor-styles/README.md) | 装修风格：编辑器风格面板、风格管理与详情、我的风格 | `StylePanel`、`saveAccountStyle`、`StyleManager`（lazy） | account-library |

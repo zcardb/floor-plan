@@ -3790,6 +3790,9 @@ button.room-cost-row:hover {
 }
 @media (max-width: 420px) {
   .main-toolbar:has(.toolbar-login) .project-menu-trigger :is(.project-menu-title, svg:last-child) { display:none; }
+  .main-toolbar:has(.toolbar-login) .toolbar-scroll { min-width:0; flex:1 1 auto; overflow-x:auto; scrollbar-width:none; }
+  .main-toolbar .view-switch button { padding-inline:6px; min-width:0; }
+  .main-toolbar .toolbar-right { flex:none; }
 }
 @media (max-width: 375px) {
   .main-toolbar .project-menu-trigger :is(.project-menu-title, svg:last-child) { display:none; }
@@ -4847,8 +4850,23 @@ svg.material-thumb { display: block; }
 }
 .comment-mode-hint .clover-link-button { flex: none; }
 
-@media (max-width: 1100px) {
-  /* 窄屏：对话栏改为从左侧滑出的浮层，不挤占画布 */
+.view-switch .render-prefix { margin-right: -5px; }
+@media (min-width:768px) and (max-width:1100px) {
+  .workbench.has-clover, .workbench.has-clover.has-side-panel { grid-template-columns: clamp(310px, 32vw, 340px) minmax(0,1fr); }
+  .workbench.has-clover > .side-panel { grid-column:2; }
+}
+@media (max-width:1240px) {
+  .has-clover .main-toolbar, .has-clover .toolbar-scroll { gap:5px; }
+  .has-clover .view-switch-suffix, .has-clover .toolbar-chip > span, .has-clover .toolbar-login > svg,
+  .has-clover .danger-actions .tool-button > span, .has-clover .render-prefix { display:none; }
+  .has-clover .view-switch button { min-width:0; padding-inline:8px; }
+  .has-clover .main-toolbar .tool-button { padding-inline:6px; }
+}
+@media (max-width:1040px) {
+  .has-clover .view-switch svg,.has-clover .toolbar-divider, .view-switch .render-prefix { display:none; }
+}
+@media (max-width:767px) {
+  /* 手机保留抽屉，平板与桌面按工作区实际宽度并排。 */
   .workbench.has-clover,
   .workbench.has-clover.has-side-panel { grid-template-columns: minmax(0, 1fr); }
   .workbench.has-clover > .main-toolbar { grid-column: 1; }

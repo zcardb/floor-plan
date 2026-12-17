@@ -19,10 +19,12 @@ const authInput =
 export function AuthDialog({
   open,
   onOpenChange,
+  onAuthenticated,
   intent,
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
+  onAuthenticated?: (owner: string) => void;
   intent?: "cloud" | null;
 }) {
   const [signup, setSignup] = useState(false),
@@ -97,6 +99,7 @@ export function AuthDialog({
               return;
             }
             notify.success(signup ? "注册成功，已登录" : "登录成功", email);
+            onAuthenticated?.(result.data.session.user.id);
             onOpenChange(false);
           }}
         >

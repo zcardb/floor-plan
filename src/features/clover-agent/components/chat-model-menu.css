@@ -1,0 +1,31 @@
+.clover-model-trigger {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  min-height: var(--ctl-md);
+  margin-left: auto;
+  padding: 0 5px;
+  border-radius: var(--ctl-radius-in);
+  color: hsl(var(--muted-foreground));
+  font-size: var(--fs-control);
+  font-weight: 500;
+}
+.clover-model-trigger:not(:disabled):is(:hover, [data-state="open"]) {
+  color: hsl(var(--foreground));
+  background: hsl(var(--secondary));
+}
+.clover-model-trigger:focus-visible { outline: 2px solid hsl(var(--ring)); outline-offset: 1px; }
+.clover-model-trigger:disabled { opacity: .65; cursor: not-allowed; }
+.clover-model-trigger span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.clover-model-trigger svg { flex: none; }
+@container (max-width: 326px) {
+  .clover-model-trigger { padding-inline: 2px; }
+}
+.clover-model-menu {
+  width: min(216px, calc(100vw - 24px));
+  max-height: min(420px, var(--radix-dropdown-menu-content-available-height));
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.clover-model-menu [role="menuitem"] { justify-content: space-between; }

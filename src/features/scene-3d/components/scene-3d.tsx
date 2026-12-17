@@ -20,6 +20,8 @@ import { floorSurface, floorTexture } from "../model/floor-texture";
 import { isCoarsePointer, releasePointerLock, tryPointerLock } from "@/lib/platform";
 import { createListenerRegistry } from "../model/listeners";
 import { overviewOffset, visibleRoomLabels } from "../model/overview-camera";
+import { interiorPose, type RenderCamera } from "../model/render-camera";
+import { rasterSize } from "@/lib/platform";
 import { doorOrientation } from '@/lib/floor-plan/door-orientation';
 import { doorSymbol, doorType } from '@/lib/floor-plan/door-type';
 import {
@@ -50,7 +52,7 @@ import type { ScreenRect } from "@/lib/floor-plan/selection-anchor";
 export type SceneFailure = "module" | "renderer" | "crash" | "context-lost";
 export interface SceneHandle {
   /** 生成当前视角 PNG；保存与提示由调用方统一处理。 */
-  shot: () => Promise<Blob>;
+  shot: (longEdge?: number) => Promise<Blob>;
   top: () => void;
   iso: () => void;
   /** 鸟瞰时平滑飞到房间（"all" 为全屋）；漫游时传送到房间中心。 */
@@ -63,6 +65,7 @@ export interface SceneOptions {
   night: boolean;
   hour: number;
   mode: "orbit" | "walk";
+  photo?: RenderCamera;
 }
 interface Props {
   readOnly?: boolean;
@@ -77,6 +80,7 @@ interface Props {
   onError: (reason: SceneFailure) => void;
   /** 首次构建完成、着色器编译完毕后触发。 */
   onReady: () => void;
+  onNoInterior?: () => void;
   exitWalk: () => void;
   onAnchor: (r: ScreenRect | null) => void;
 }
@@ -287,10 +291,28 @@ export const Scene3D = forwardRef<SceneHandle, Props>(
       return [hit.x * 1000, hit.z * 1000];
     };
     useImperativeHandle(ref, () => ({
-      shot: () =>
+      shot: (longEdge) =>
         new Promise<Blob>((resolve, reject) => {
           const r = runtime.current;
           if (!r) return reject(new Error("3D 场景尚未就绪，请稍后重试"));
+          // 效果图按目标分辨率重绘，不放大已有截图。同步取帧后复原预览缓冲区。
+          if (longEdge && latest.current.options.photo) {
+            const { renderer, camera, scene } = r;
+            const size = renderer.getSize(new THREE.Vector2()), ratio = renderer.getPixelRatio();
+            const limit = Math.min(2560, longEdge);
+            const output = rasterSize(size.x, size.y, { target: limit, maxSide: limit, maxArea: limit ** 2 });
+            try {
+              renderer.setPixelRatio(1);
+              renderer.setSize(output.width, output.height, false);
+              renderer.render(scene, camera);
+              renderer.domElement.toBlob(blob => blob ? resolve(blob) : reject(new Error("无法生成图片，请降低分辨率重试")), "image/png");
+            } finally {
+              renderer.setSize(size.x, size.y, false);
+              renderer.setPixelRatio(ratio);
+              r.needsRender = true;
+            }
+            return;
+          }
           const helper = r.helper;
           if (helper) helper.visible = false;
           r.renderer.render(r.scene, r.camera);
@@ -1177,6 +1199,7 @@ export const Scene3D = forwardRef<SceneHandle, Props>(
       const { night, hour } = props.options;
       // 昼夜只改灯光强度、背景与地面颜色、曝光和本场景的材质副本，不重建任何几何
       applyLighting(r, night);
+      if (props.options.photo) r.renderer.toneMappingExposure *= props.options.photo.exposure;
       const t = (hour - 6) / 12;
       r.sun.position.set(
         15 * Math.cos(t * Math.PI),
@@ -1205,6 +1228,63 @@ export const Scene3D = forwardRef<SceneHandle, Props>(
       }
       r.needsRender = true;
     }, [props.options.mode, fly]);
+    const photo = props.options.photo;
+    useEffect(() => {
+      const r = runtime.current;
+      if (!r || !photo) return;
+      const { camera, orbit } = r;
+      const room = props.design.rooms.find(item => item.id === photo.roomId);
+      const pose = room && photo.mode === "interior" ? interiorPose(props.design, room, photo.angle) : null;
+      if (!pose && photo.mode === "interior") {
+        latest.current.onNoInterior?.();
+        return;
+      }
+      r.fly = null;
+      r.overview = null;
+      orbit.enablePan = !pose;
+      orbit.enableZoom = !pose;
+      orbit.minDistance = pose ? 0.08 : 1;
+      orbit.maxDistance = pose ? 0.08 : 200;
+      orbit.maxPolarAngle = Math.PI * (pose ? .96 : .49);
+      if (pose) {
+        // 围绕镜头前方 8cm 的点转动，保持站位，避免拖动时穿墙。
+        camera.position.set(...pose.position);
+        orbit.target.set(...pose.target).sub(camera.position).setLength(.08).add(camera.position);
+      } else {
+        const points = room?.rings[0] ?? props.design.walls.flatMap(w => [w.a, w.b]);
+        if (!points.length) return;
+        const b = bbox(points);
+        orbit.target.set((b.x + b.x2) / 2000, 0, (b.y + b.y2) / 2000);
+        camera.fov = 45;
+        const eye = overviewOffset(camera, (b.x2 - b.x) / 1000, (b.y2 - b.y) / 1000, props.design.height / 1000, photo.mode === "top");
+        orbit.maxDistance = Math.max(200, eye.length() * 1.2);
+        camera.position.copy(orbit.target).add(eye);
+      }
+      camera.lookAt(orbit.target);
+      orbit.update();
+      r.sun.target.position.copy(orbit.target);
+      if (room) {
+        // 小空间单独收紧阴影范围，沿用原阴影贴图尺寸。
+        const b = bbox(room.rings[0]);
+        const edge = Math.max(4, Math.hypot(b.x2 - b.x, b.y2 - b.y) / 1000 + 1);
+        Object.assign(r.sun.shadow.camera, { left: -edge, right: edge, bottom: -edge, top: edge });
+      } else {
+        Object.assign(r.sun.shadow.camera, { left: -20, right: 20, bottom: -20, top: 20 });
+        r.overview = photo.mode === "top" ? "top" : "iso";
+      }
+      r.sun.shadow.camera.updateProjectionMatrix();
+      r.renderer.shadowMap.needsUpdate = true;
+      r.needsRender = true;
+      // 风格、曝光和镜头变焦不应重置用户拖动的构图。
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [photo?.mode, photo?.roomId, photo?.angle, photo?.reset, props.design.rooms, props.design.walls, props.design.furniture, props.design.height]);
+    useEffect(() => {
+      const r = runtime.current;
+      if (!r || !photo) return;
+      r.camera.fov = photo.fieldOfView;
+      r.camera.updateProjectionMatrix();
+      r.needsRender = true;
+    }, [photo]);
     // 必须放在所有构建 effect 之后：首帧前异步编译着色器，避免切到 3D 时主线程长时间卡死
     useEffect(() => {
       const r = runtime.current;

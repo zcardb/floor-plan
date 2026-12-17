@@ -1,8 +1,12 @@
 import { lazy } from 'react';
+export const loadPlanDraft = () => import('./api/draft');
+export const loadQuickPlan = () => import('./model/quick-plan');
 
 export { useAiCatalog } from './hooks/use-ai-catalog';
 export { useFurnitureImage } from './hooks/use-furniture-image';
 export { useRoomAi } from './hooks/use-room-ai';
+export { assistantPage } from './api/assistants';
+export { ASSISTANT_PRESETS } from './model/assistant-presets';
 export type { AiEntryTone } from './hooks/use-room-ai';
 export type { FurnitureAiResult } from './components/furniture-ai-dialog';
 export type { FurnitureView } from './hooks/use-furniture-image';

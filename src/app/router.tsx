@@ -2,7 +2,9 @@ import StudioPage from "./pages/studio-page";
 import NotFoundPage from "./pages/not-found-page";
 import {
   ASSISTANTS_PATH,
+  EDITOR_PATH,
   FURNITURE_PATH,
+  KNOWLEDGE_PATH,
   PROJECTS_PATH,
   PROJECT_ROUTE,
   STYLES_PATH,
@@ -21,11 +23,13 @@ export const routers = [
     name: "home",
     element: <StudioPage />,
     children: [
+      { path: EDITOR_PATH, name: "editor" },
       { path: PROJECTS_PATH, name: "projects" },
       { path: PROJECT_ROUTE, name: "project-detail" },
       { path: TEMPLATE_ROUTE, name: "template-preview" },
       { path: FURNITURE_PATH, name: "furniture" },
       { path: ASSISTANTS_PATH, name: "assistants" },
+      { path: KNOWLEDGE_PATH, name: "knowledge" },
       { path: STYLES_PATH, name: "styles" },
       { path: STYLE_ROUTE, name: "style-detail" },
     ],

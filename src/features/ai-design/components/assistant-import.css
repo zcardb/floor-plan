@@ -1,0 +1,20 @@
+.assistant-manager .cms-heading-actions { flex-wrap: wrap; }
+.assistant-source-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-col);
+}
+.assistant-source-head label { font-size: var(--fs-control); }
+.assistant-dialog .assistant-source {
+  max-height: 48dvh;
+  font-family: ui-monospace, monospace;
+  font-size: var(--fs-input);
+  line-height: 1.65;
+}
+.assistant-review {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-col);
+  font-size: var(--fs-control);
+}

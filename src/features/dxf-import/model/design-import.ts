@@ -5,7 +5,7 @@ import type { Design } from '@/lib/floor-plan/types';
 
 /** 图纸与备份共用选择器。保留 DWG 提示和已有的 SVG 内嵌方案回读。 */
 export const IMPORT_ACCEPT = '.dxf,.dwg,.json';
-export const IMPORT_MAX_BYTES = 5 * 1024 * 1024;
+export const IMPORT_MAX_BYTES = 10 * 1024 * 1024;
 export const FOREIGN_SVG_ERROR = '暂不支持识别外部 SVG，请从 CAD 导出 DXF 后导入';
 export const DWG_ERROR = 'DWG 是 AutoCAD 私有格式，请在 CAD 中另存为 DXF 后导入';
 /** design：本应用导出的文件，直接还原；dxf：外部 CAD 图纸，需要经过识别确认。 */
@@ -42,7 +42,7 @@ function embedded(payload: string, fallbackName: string): ImportedFile {
  * a DXF without one is an external CAD drawing and is returned as line work for recognition.
  */
 export async function parseDesignFile(file: ImportFile): Promise<ImportedFile> {
-  if (file.size > IMPORT_MAX_BYTES) throw new Error('文件超过 5 MB，无法导入');
+  if (file.size > IMPORT_MAX_BYTES) throw new Error('文件超过 10 MB，无法导入');
   const extension = file.name.toLowerCase().match(/\.([a-z0-9]+)$/)?.[1];
   const fallbackName = file.name.replace(/\.[^.]+$/, '') || '导入的方案';
   if (extension === 'dwg') throw new Error(DWG_ERROR);
