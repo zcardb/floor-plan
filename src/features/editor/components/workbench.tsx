@@ -665,7 +665,7 @@ export function Workbench(p: Props) {
       return applyDesignEdits(designRef.current, revision, edits, commit);
     },
   });
-  const [chatOpen, setChatOpen] = useState(!isDrawerLayout());
+  const [chatOpen, setChatOpen] = useState(true);
   const review = clover.review;
   // 只替换画布的数据源。保存、撤销和导出始终以用户已提交的方案为准。
   const reviewing = !!(review?.mode && review.after && !readOnly && !customOpen && !roomAi.room && !reportOpen);

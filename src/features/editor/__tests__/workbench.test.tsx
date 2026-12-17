@@ -587,6 +587,8 @@ describe('左侧对话栏与评论', () => {
     stubDrawer(390);
     try {
       const column = () => render().find(n => n.type === CloverChatColumn);
+      expect(column()).toBeDefined();
+      (column()!.props.onCollapse as () => void)();
       expect(column()).toBeUndefined();
       const entry = render().find(n => n.props['aria-label'] === '展开对话栏')!;
       (entry.props.onClick as () => void)();
