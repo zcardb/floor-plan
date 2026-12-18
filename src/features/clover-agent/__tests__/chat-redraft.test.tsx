@@ -12,7 +12,7 @@ const original: ChatMessage = {
 };
 const queue = {
   items: [], paused: false, submitting: null, awaitingDecision: false,
-  setPaused: vi.fn(), edit: vi.fn(), move: vi.fn(), remove: vi.fn(),
+  setPaused: vi.fn(), edit: vi.fn(), move: vi.fn(), remove: vi.fn(), steer: vi.fn(),
 };
 function agent(overrides: Partial<CloverAgent> = {}) {
   return {

@@ -30,6 +30,15 @@
 .clover-queue li > svg { margin-right: 7px; color: hsl(var(--muted-foreground)); }
 .clover-queue li:hover { background: hsl(var(--secondary) / .6); border-radius: var(--ctl-radius-in); }
 .queue-resume, .queue-tools { display: flex; flex: none; align-items: center; }
+.clover-queue .queue-steer {
+  color: hsl(var(--primary));
+  background: hsl(var(--primary) / .09);
+}
+.clover-queue .queue-steer:hover:not(:disabled), .clover-queue .queue-steer:focus-visible {
+  color: hsl(var(--primary-foreground));
+  background: hsl(var(--primary));
+}
+.clover-queue .queue-tools > .editor-tooltip-trigger, .queue-editor > div > .editor-tooltip-trigger { flex: none; }
 .queue-resume {
   gap: 4px;
   padding: 0 5px;

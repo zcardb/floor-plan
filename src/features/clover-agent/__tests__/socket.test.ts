@@ -35,6 +35,30 @@ describe("Clover socket", () => {
   });
   afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
+  it("replays unacknowledged steer by the same ID, never as a plain follow-up on older Workers", async () => {
+    const { client, onEvent } = start();
+    await vi.advanceTimersByTimeAsync(0);
+    const request = { v: 1 as const, type: "user_message" as const, clientId: "next", text: "缩小", comments: [], images: [],
+      designRevision: 2, steer: { turnId: "active" } };
+    sockets[0].receive({ type: "ready", sessionId: "s", steer: true, seq: 0 });
+    expect(client.supportsSteer).toBe(true);
+    expect(client.send(request, request.clientId)).toBe(true);
+    sockets[0].receive({ type: "turn_cancelled", turnId: "active", steered: true, seq: 3 });
+    expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({ steered: true, turnId: "active" }));
+    sockets[0].close();
+    await vi.advanceTimersByTimeAsync(1300);
+    sockets[1].receive({ type: "ready", sessionId: "s", steer: true, seq: 3 });
+    expect(sockets[1].sent.map(s => JSON.parse(s))).toEqual([request]);
+    sockets[1].close();
+    await vi.advanceTimersByTimeAsync(1300);
+    sockets[2].ready(3);
+    expect(client.supportsSteer).toBe(false);
+    expect(sockets[2].sent).toHaveLength(0);
+    expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({ type: "rejected", turnId: "next" }));
+    expect(client.send(request, request.clientId)).toBe(false);
+    client.close();
+  });
+
   it("seeds a new project only after ready and never repeats accepted history", async () => {
     const turns = [{ role: "user", text: "户型" }, { role: "assistant", text: "初稿" }] as const;
     seedDraft("project", [...turns]);

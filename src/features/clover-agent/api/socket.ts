@@ -28,7 +28,8 @@ export function openChat(projectId: string, listener: Listener, sessionId?: stri
   let timer: ReturnType<typeof setTimeout>;
   let heartbeat: ReturnType<typeof setInterval>;
   let lastSeen = 0;
-  const pending = new Map<string, string>();
+  let supportsSteer = false;
+  const pending = new Map<string, { frame: string; steer: boolean }>();
   let claim: { actionId: string; claimId: string; settle: (granted: boolean) => void } | null = null;
 
   function transition(event: ConnectionEvent, reason = "") {
@@ -41,15 +42,17 @@ export function openChat(projectId: string, listener: Listener, sessionId?: stri
 
   function send(message: ClientMessage, key?: string) {
     if (stopped || state !== "online" || socket?.readyState !== WebSocket.OPEN) return false;
+    const steer = message.type === "user_message" && !!message.steer;
+    if (steer && !supportsSteer) return false;
     const frame = encodeClientMessage(message);
     try {
       socket.send(frame);
     } catch {
-      if (message.type === "confirm_action" && key) pending.set(key, frame);
+      if (message.type === "confirm_action" && key) pending.set(key, { frame, steer });
       socket.close();
       return false;
     }
-    if (key) pending.set(key, frame);
+    if (key) pending.set(key, { frame, steer });
     return true;
   }
 
@@ -144,8 +147,14 @@ export function openChat(projectId: string, listener: Listener, sessionId?: stri
           if (draft && draft.sessionId === sessionId && !latest) {
             ws.send(encodeClientMessage({ v: 1, type: "seed_draft", turns: draft.turns }));
           }
+          supportsSteer = !!msg.steer;
           transition("open");
-          for (const frame of pending.values()) ws.send(frame);
+          for (const [id, request] of pending) {
+            if (request.steer && !supportsSteer) {
+              pending.delete(id);
+              listener.onEvent({ v: 1, type: "rejected", seq: 0, turnId: id, message: "连接已更换，请重连后再引导发送" });
+            } else ws.send(request.frame);
+          }
           heartbeat = setInterval(() => {
             if (Date.now() - lastSeen > 55000) ws.close();
             else if (ws.readyState === WebSocket.OPEN) ws.send("ping");
@@ -168,6 +177,7 @@ export function openChat(projectId: string, listener: Listener, sessionId?: stri
   void connect();
   return {
     send,
+    get supportsSteer() { return supportsSteer; },
     claimAction,
     retry() {
       if (state !== "unavailable" && state !== "expired" && state !== "reconnecting") return;

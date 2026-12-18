@@ -22,6 +22,8 @@ export interface QueueControls extends QueueState {
   submitting: string | null;
   awaitingDecision: boolean;
   setPaused: (paused: boolean) => void;
+  steer: (id: string) => void;
+  steerDisabled?: string;
   edit: (id: string, text: string) => boolean;
   move: (id: string, direction: -1 | 1) => void;
   remove: (id: string) => void;
@@ -55,7 +57,10 @@ export function messageQueue(scope: string) {
       return true;
     },
     acknowledge(id: string) {
-      if (state.items[0]?.id === id) commit({ ...state, predecessor: id, items: state.items.slice(1) });
+      // Steer can acknowledge a non-head item. Leave the ordering untouched until this receipt.
+      if (state.items.some(item => item.id === id)) {
+        commit({ ...state, predecessor: id, items: state.items.filter(item => item.id !== id) });
+      }
     },
     finish(id: string, failed: boolean) {
       if (state.predecessor === id) commit({ ...state, predecessor: undefined, paused: failed || state.paused });

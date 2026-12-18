@@ -29,6 +29,7 @@ export type MessageContext = {
   knowledge?: { source: string; title: string; snippet: string }[];
 };
 export type DraftTurn = { role: "user" | "assistant"; text: string };
+export type SteerTarget = { turnId: string; actionId?: string; feedback?: string };
 export type DraftItem = {
   code: string; catalogId: string; name: string; type: string; category: string;
   w: number; d: number; height?: number;
@@ -37,7 +38,7 @@ export type DraftItem = {
 export type ClientMessage =
   | { v: 1; type: "hello"; projectId: string; lastSeq: number }
   | { v: 1; type: "seed_draft"; turns: DraftTurn[] }
-  | ({ v: 1; type: "user_message"; clientId: string; text: string; comments: CommentPayload[]; images?: string[]; quotes?: ReplyQuote[]; designRevision: number; snapshot?: unknown; model?: string; draft?: { catalog: DraftItem[] } } & MessageContext)
+  | ({ v: 1; type: "user_message"; clientId: string; text: string; comments: CommentPayload[]; images?: string[]; quotes?: ReplyQuote[]; designRevision: number; snapshot?: unknown; model?: string; draft?: { catalog: DraftItem[] }; steer?: SteerTarget } & MessageContext)
   | { v: 1; type: "history"; before: number }
   | { v: 1; type: "claim_action"; actionId: string; claimId: string }
   | { v: 1; type: "confirm_action"; actionId: string; claimId?: string; approved: boolean; message: string }
@@ -49,14 +50,14 @@ export type ToolStatus = "running" | "succeeded" | "failed";
 export type ServerMessage =
   | { v: 1; type: "claim_result"; seq: 0; actionId: string; claimId: string; granted: boolean }
   | { v: 1; type: "rejected"; turnId: string; message: string; seq: 0 }
-  | ({ v: 1; type: "user_message"; turnId: string; seq: number; model?: string; draft?: boolean } & Content)
+  | ({ v: 1; type: "user_message"; turnId: string; seq: number; model?: string; draft?: boolean; steerFrom?: string } & Content)
   | { v: 1; type: "draft_ready"; turnId: string; seq: number; designRevision: number; result: unknown; catalogIds?: Record<string, string> }
   | { v: 1; type: "history_end"; seq: 0; before: number }
   | { v: 1; type: "generated_image"; turnId: string; seq: number; url: string }
   | { v: 1; type: "proposal"; turnId: string; actionId: string; designRevision: number; edits: DesignEdit[]; text: string; seq: number }
   | { v: 1; type: "action_result"; actionId: string; approved: boolean; message: string; seq: number }
-  | { v: 1; type: "turn_cancelled"; turnId: string; seq: number }
-  | { v: typeof PROTOCOL_VERSION; type: "ready"; sessionId: string; seq: number }
+  | { v: 1; type: "turn_cancelled"; turnId: string; seq: number; steered?: boolean }
+  | { v: typeof PROTOCOL_VERSION; type: "ready"; sessionId: string; seq: number; steer?: boolean }
   | { v: typeof PROTOCOL_VERSION; type: "turn_started"; turnId: string; seq: number }
   | { v: typeof PROTOCOL_VERSION; type: "assistant_delta"; turnId: string; seq: number; delta: string }
   | { v: typeof PROTOCOL_VERSION; type: "tool_started"; turnId: string; seq: number; callId: string; name: string; title: string }
@@ -95,6 +96,17 @@ export function validContent(x: unknown): x is Content {
   return count <= CHAT_LIMITS.maxImages && !!(x.text.trim() || count || x.comments.length || quotes.length);
 }
 
+/** 生成时接续和失败后重试使用相同的上下文；不静默丢弃超限的图片、引用或批注。 */
+export function continueContent(previous: Content, next: Content): Content | null {
+  const combined = {
+    text: previous.text + "\n补充要求（与原要求冲突时以本次为准）：" + next.text,
+    comments: [...previous.comments, ...next.comments],
+    quotes: [...(previous.quotes ?? []), ...(next.quotes ?? [])],
+    images: [...previous.images, ...next.images],
+  };
+  return validContent(combined) ? combined : null;
+}
+
 /** 解析并校验来自服务端的消息；格式不符或版本不符返回 null（调用方忽略该帧）。 */
 export function parseServerMessage(raw: string): ServerMessage | null {
   let value: unknown;
@@ -123,10 +135,11 @@ export function parseServerMessage(raw: string): ServerMessage | null {
     case "user_message": {
       const turnId = value.turnId;
       const draft = value.draft === true;
+      const steerFrom = isString(value.steerFrom) && id(value.steerFrom) ? value.steerFrom : undefined;
       const model = isString(value.model) ? value.model : undefined;
       return isString(turnId) && validContent(value)
         ? { v: 1, type, seq, turnId, model, text: value.text, comments: value.comments, images: value.images, quotes: value.quotes,
-            ...(draft ? { draft: true } : {}) } : null;
+            ...(draft ? { draft: true } : {}), ...(steerFrom ? { steerFrom } : {}) } : null;
     }
     case "draft_ready":
       return isString(value.turnId) && isFiniteNumber(value.designRevision) && isRecord(value.result)
@@ -142,9 +155,10 @@ export function parseServerMessage(raw: string): ServerMessage | null {
       return isString(value.actionId) && isString(value.message) && typeof value.approved === "boolean"
         ? { v: 1, type, seq, actionId: value.actionId, approved: value.approved, message: value.message } : null;
     case "turn_cancelled":
-      return isString(value.turnId) ? { v: 1, type, seq, turnId: value.turnId } : null;
+      return isString(value.turnId) ? { v: 1, type, seq, turnId: value.turnId, ...(value.steered === true ? { steered: true } : {}) } : null;
     case "ready":
-      return isString(value.sessionId) ? { v: PROTOCOL_VERSION, type, sessionId: value.sessionId, seq } : null;
+      return isString(value.sessionId) ? { v: PROTOCOL_VERSION, type, sessionId: value.sessionId, seq,
+        ...(value.steer === true ? { steer: true } : {}) } : null;
     case "turn_started":
       return turn() ? { v: PROTOCOL_VERSION, type, turnId: value.turnId as string, seq } : null;
     case "assistant_delta":

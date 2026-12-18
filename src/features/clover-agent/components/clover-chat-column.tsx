@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type HTMLAttributes, type ReactNode } from "react";
 import {
-  ArrowUp, ImagePlus, ListPlus, Loader2, MapPin, MousePointer2, PanelLeftClose, Plus, RefreshCw, SlidersHorizontal, Square, X,
+  ArrowUp, ImagePlus, ListPlus, Loader2, MapPin, MousePointer2, PanelLeftClose, Pause, Play, Plus, RefreshCw, SlidersHorizontal, Square, X,
 } from "lucide-react";
 import { notify } from "@/lib/notify";
 import { PlanThumbnail } from "@/components/plan-thumbnail/plan-thumbnail";
@@ -134,6 +134,7 @@ export function CloverChatColumn(props: CloverChatColumnProps) {
   const { pending, busy, connection, queue } = agent;
   const [draft, setDraft] = useState(agent.composerDraft);
   const [sending, setSending] = useState(false);
+  const [queueEditing, setQueueEditing] = useState(false);
   const { text, files, quotes = [] } = draft;
   const input = useGrowingInput(text);
   const update = (change: Partial<typeof draft>) => {
@@ -180,8 +181,8 @@ export function CloverChatColumn(props: CloverChatColumnProps) {
     : totalImages > CHAT_LIMITS.maxImages ? imageLimit
     : pending.length > CHAT_LIMITS.maxComments ? `每条消息最多 ${CHAT_LIMITS.maxComments} 条评论`
     : pending.some(c => !c.text.trim() && !c.images.length) ? "请补充或移除空白评论" : "";
-  const intent = sendIntent({ loggedIn, connection: queueing ? "online" : connection,
-    pending: pending.length + files.length + quotes.length + Number(!!text.trim()) });
+  const inputCount = pending.length + files.length + quotes.length + Number(!!text.trim());
+  const intent = sendIntent({ loggedIn, connection: queueing ? "online" : connection, pending: inputCount });
   const disabled = !!problem || sending || agent.sessions.loading || intent === "disabled";
   const sessionReason = !loggedIn ? "登录后可管理对话"
     : queue.submitting || sending ? "消息发出后可切换对话"
@@ -202,6 +203,30 @@ export function CloverChatColumn(props: CloverChatColumnProps) {
       setSending(false);
       requestAnimationFrame(() => input.current?.focus());
     }
+  };
+  // 主按钮随输入切换；输入框回车只发送，不能触发停止或暂停。
+  const stopping = !sending && !inputCount && busy;
+  const toggling = !sending && !inputCount && !busy && (queue.paused || queue.items.length > 0);
+  const sendLabel = queueing && inputCount ? "加入队列" : "发送";
+  const primary = stopping ? {
+    label: "停止生成",
+    disabled: connection !== "online" && !agent.drafting,
+    onClick: agent.cancel,
+    icon: <Square size={12} fill="currentColor" />,
+  } : toggling ? {
+    label: queue.paused ? "恢复队列" : "暂停队列",
+    hint: queueEditing ? "请先保存或取消编辑" : undefined,
+    disabled: queueEditing,
+    onClick: () => queue.setPaused(!queue.paused),
+    icon: queue.paused ? <Play size={15} fill="currentColor" /> : <Pause size={15} fill="currentColor" />,
+  } : {
+    label: sendLabel,
+    hint: problem || (sending ? "正在发送" : !loggedIn ? "登录后发送" : !queueing && connection !== "online"
+      ? CONNECTION_LABELS[connection] : disabled ? "请输入消息" : sendLabel),
+    disabled,
+    shortcut: !disabled && loggedIn ? "Enter" : undefined,
+    onClick: send,
+    icon: sending ? <Loader2 size={15} className="animate-spin" /> : queueing && inputCount ? <ListPlus size={17} /> : <ArrowUp size={18} />,
   };
 
   return (
@@ -241,7 +266,7 @@ export function CloverChatColumn(props: CloverChatColumnProps) {
             <button type="button" className="clover-primary-button" onClick={props.onReplaceDraft}>使用生成稿</button>
           </div>
         </div>}
-        <MessageQueue queue={queue} active={busy || queue.paused} />
+        <MessageQueue queue={queue} active={busy || queue.paused} hideToggle={toggling} onEditingChange={setQueueEditing} />
         <ConnectionNote {...props} />
         {imageMode && !problem && <p className="clover-note">文生图 · 发送将消耗图片生成额度</p>}
         {problem && <p className="clover-problem" role="alert">{problem}</p>}
@@ -262,7 +287,7 @@ export function CloverChatColumn(props: CloverChatColumnProps) {
             onKeyDown={e => {
               if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing || e.keyCode === 229) return;
               e.preventDefault();
-              void send();
+              if (inputCount) void send();
             }} />
           {text.length >= CHAT_LIMITS.maxTextLength * 0.9 && <span className="clover-char-count">{text.length}/{CHAT_LIMITS.maxTextLength}</span>}
           </fieldset>
@@ -277,18 +302,10 @@ export function CloverChatColumn(props: CloverChatColumnProps) {
             {props.composerTools}
             <ChatModelMenu value={agent.model} onChange={agent.setModel} disabled={busy || sending || agent.sessions.loading} />
             <div className="clover-submit">
-              {busy && (
-                <ChatButton className="clover-send" label="停止生成" onClick={agent.cancel} disabled={connection !== "online" && !agent.drafting}>
-                  <Square size={12} fill="currentColor" />
-                </ChatButton>
-              )}
-              {(!busy || (!sending && intent === "send")) && (
-                <ChatButton className="clover-send" label={queueing ? "加入队列" : "发送"} disabled={disabled} onClick={send}
-                  hint={problem || (sending ? "正在发送" : !loggedIn ? "登录后发送" : connection !== "online" ? CONNECTION_LABELS[connection] : disabled ? "请输入消息" : queueing ? "加入队列" : "发送")}
-                  shortcut={!disabled && loggedIn ? "Enter" : undefined}>
-                  {sending ? <Loader2 size={15} className="animate-spin" /> : queueing ? <ListPlus size={17} /> : <ArrowUp size={18} />}
-                </ChatButton>
-              )}
+              <ChatButton className="clover-send" label={primary.label} hint={primary.hint}
+                disabled={primary.disabled} onClick={primary.onClick} shortcut={primary.shortcut}>
+                {primary.icon}
+              </ChatButton>
             </div>
           </div>
         </fieldset>

@@ -1,9 +1,10 @@
-import type { CommentPayload, ReplyQuote, ServerMessage } from "./protocol";
+import { continueContent, type Content, type CommentPayload, type ReplyQuote, type ServerMessage } from "./protocol";
 export { CHAT_LIMITS } from "./protocol";
 
 export type ChatMessage = {
   id: string;
   draft?: boolean;
+  steerFrom?: string;
   model?: string;
   role: "user" | "assistant" | "tool" | "error" | "notice" | "proposal";
   text: string;
@@ -19,6 +20,26 @@ type Proposal = Extract<ServerMessage, { type: "proposal" }>;
 export type DraftResult = Extract<ServerMessage, { type: "draft_ready" }>;
 export type Chat = { messages: ChatMessage[]; active: string | null; seq: number; proposal?: Proposal; draft?: DraftResult };
 export const initialChat: Chat = { messages: [], active: null, seq: 0 };
+
+/** 回放时只存关联 ID，重试时从旧到新还原被引导的要求，避免重复持久化大图。 */
+export function retryContent(messages: ChatMessage[], user: ChatMessage, text = user.text): Content | null {
+  const chain = [user];
+  let previous = user.steerFrom;
+  for (let i = messages.indexOf(user) - 1; previous && i >= 0; i--) {
+    const item = messages[i];
+    if (item.role !== "user" || item.id !== previous) continue;
+    chain.unshift(item);
+    previous = item.steerFrom;
+  }
+  if (previous) return null;
+  let input: Content | null = null;
+  for (const item of chain) {
+    const content = { text: item === user ? text : item.text, comments: item.comments ?? [], images: item.images ?? [], quotes: item.quotes };
+    input = input ? continueContent(input, content) : content;
+    if (!input) return null;
+  }
+  return input;
+}
 
 export function prependHistory(chat: Chat, events: ServerMessage[]): Chat {
   const older = events.reduce(applyEvent, initialChat);
@@ -43,7 +64,8 @@ export function applyEvent(chat: Chat, event: ServerMessage): Chat {
         next.proposal = undefined;
       }
       next.messages = [...next.messages, {
-        role: "user", id: event.turnId, model: event.model, draft: event.draft, text: event.text, comments: event.comments, images: event.images, quotes: event.quotes,
+        role: "user", id: event.turnId, model: event.model, draft: event.draft, steerFrom: event.steerFrom,
+        text: event.text, comments: event.comments, images: event.images, quotes: event.quotes,
       }];
       break;
     case "turn_started":
@@ -94,7 +116,7 @@ export function applyEvent(chat: Chat, event: ServerMessage): Chat {
         id: "error-" + event.turnId, role: "error", text: event.message, retryable: event.retryable,
       }];
       if (event.type === "turn_cancelled") next.messages = [...next.messages, {
-        id: "stop-" + event.turnId, role: "notice", text: "已停止生成",
+        id: "stop-" + event.turnId, role: "notice", text: event.steered ? "已按新要求继续" : "已停止生成",
       }];
       break;
     }

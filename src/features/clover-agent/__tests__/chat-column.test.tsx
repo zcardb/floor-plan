@@ -45,7 +45,7 @@ const agent = (overrides: Partial<CloverAgent> = {}): CloverAgent => ({
   loadOlder: vi.fn(),
   messages: [],
   busy: false,
-  queue: { items: [], paused: false, awaitingDecision: false, submitting: null, remove: vi.fn(), setPaused: vi.fn(), edit: vi.fn(), move: vi.fn() },
+  queue: { items: [], paused: false, awaitingDecision: false, submitting: null, remove: vi.fn(), setPaused: vi.fn(), edit: vi.fn(), move: vi.fn(), steer: vi.fn() },
   cancel: vi.fn(),
   retryTurn: vi.fn(),
   confirm: vi.fn(),
@@ -221,7 +221,7 @@ describe("CloverChatColumn", () => {
     expect(render()).not.toContain("预览效果");
   });
 
-  it("生成中可追加到队列、不影响停止；提案和暂停时留在队列", () => {
+  it("生成中有内容时同一个主按钮从停止切换为加入队列，队首保留独立暂停入口", () => {
     const items = ["客厅", "书房"].map(text => ({
       id: text, model: CHAT_MODELS[0].id, payload: { text, comments: [], images: [] },
     }));
@@ -232,12 +232,44 @@ describe("CloverChatColumn", () => {
         queue: { ...agent().queue, items, paused, awaitingDecision },
       })} loggedIn login={vi.fn()} />);
     const running = html(false, false);
-    expect(running).toContain('aria-label="停止生成"');
+    expect(running.match(/class="clover-send"/g)).toHaveLength(1);
+    expect(running).not.toContain('aria-label="停止生成"');
     expect(running).toContain('aria-label="加入队列"');
     expect(running).toContain('aria-label="暂停队列"');
     expect(running).toContain('aria-label="移除排队消息 2"');
     expect(html(true, false)).toContain('aria-label="恢复队列"');
     expect(html(false, true)).toContain("等待处理提案");
+  });
+
+  it("生成中仅附图、引用或评论也能排队，纯空白则仍是停止", () => {
+    const render = (overrides: Partial<CloverAgent>) => renderToStaticMarkup(<CloverChatColumn
+      agent={agent({ connection: "online", busy: true, ...overrides })} loggedIn login={vi.fn()} />);
+    const quote = { id: "q", messageId: "m", text: "餐厅", comment: "" };
+    for (const html of [
+      render({ composerDraft: { text: "", files: [new File(["image"], "户型.png", { type: "image/png" })] } }),
+      render({ composerDraft: { text: "", files: [], quotes: [quote] } }),
+      render({ pending: [pendingComment] }),
+    ]) {
+      expect(html.match(/class="clover-send"/g)).toHaveLength(1);
+      expect(html).toContain('aria-label="加入队列"');
+      expect(html).not.toMatch(/aria-label="加入队列"[^>]*disabled|aria-label="停止生成"/);
+    }
+    const blank = render({ composerDraft: { text: "   ", files: [] } });
+    expect(blank).toContain('aria-label="停止生成"');
+    expect(blank).not.toContain('aria-label="加入队列"');
+  });
+
+  it("待确认提案且无新输入时，唯一的暂停或恢复入口移至主按钮", () => {
+    const items = [{ id: "1", model: CHAT_MODELS[0].id, payload: { text: "调整动线", comments: [], images: [] } }];
+    for (const paused of [false, true]) {
+      const html = renderToStaticMarkup(<CloverChatColumn agent={agent({
+        connection: "online", queue: { ...agent().queue, items, paused, awaitingDecision: true },
+      })} loggedIn login={vi.fn()} />);
+      const label = paused ? "恢复队列" : "暂停队列";
+      expect(html.match(/aria-label="(?:恢复|暂停)队列"/g)).toEqual([`aria-label="${label}"`]);
+      expect(html).toContain(`aria-label="${label}" class="clover-send"`);
+      expect(html).not.toMatch(/aria-label="(?:恢复|暂停)队列"[^>]*disabled|aria-label="加入队列"/);
+    }
   });
 
   it("长历史仅挂载可见区附近的消息，向上加载时禁用重复请求", () => {

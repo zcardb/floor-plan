@@ -1,8 +1,28 @@
 import { describe, expect, it } from "vitest";
-import { applyEvent, initialChat, prependHistory } from "../model/chat";
+import { applyEvent, initialChat, prependHistory, retryContent } from "../model/chat";
 import { parseServerMessage, validContent } from "../model/protocol";
 
 describe("Clover stream", () => {
+  it("keeps each visible steer separate but recovers the full interrupted input for retries", () => {
+    const first = { v: 1, type: "user_message", seq: 1, turnId: "t1", text: "画客厅",
+      comments: [], images: ["data:image/jpeg;base64,AAAA"] };
+    const messages = [
+      first,
+      { v: 1, type: "turn_started", turnId: "t1", seq: 2 },
+      { v: 1, type: "assistant_delta", turnId: "t1", delta: "初步设想", seq: 3 },
+      { v: 1, type: "turn_cancelled", turnId: "t1", steered: true, seq: 4 },
+      { ...first, seq: 5, turnId: "t2", text: "注意采光", images: [], steerFrom: "t1" },
+      { ...first, seq: 6, turnId: "t3", text: "增加收纳", images: [], steerFrom: "t2" },
+    ].reduce((state, frame) => applyEvent(state, parseServerMessage(JSON.stringify(frame))!), initialChat).messages;
+    const last = messages[messages.length - 1];
+    expect(last.text).toBe("增加收纳");
+    expect(messages[1]).toMatchObject({ text: "初步设想", status: "cancelled" });
+    expect(messages[2].text).toBe("已按新要求继续");
+    const input = retryContent(messages, last, "保留窗户");
+    expect(input?.text).toMatch(/画客厅.*注意采光.*保留窗户/s);
+    expect(input?.images).toEqual(first.images);
+    expect(retryContent(messages.slice(1), last)).toBeNull();
+  });
   it("keeps a draft editable, hides raw plan data, and discards stale or duplicate results", () => {
     const user = parseServerMessage(JSON.stringify({
       v: 1, seq: 1, type: "user_message", draft: true, turnId: "first", text: "画单间", images: [], comments: [],

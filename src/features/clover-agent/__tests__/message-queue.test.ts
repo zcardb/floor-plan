@@ -7,6 +7,22 @@ const turn = (id: string) => ({
 });
 
 describe("会话队列", () => {
+  it("引导发送只在回执后移除指定项，不影响暂停和余下顺序", () => {
+    const queue = messageQueue("manual:steer");
+    for (const id of ["a", "b", "c"]) queue.enqueue(turn(id), "previous");
+    queue.setPaused(true);
+    queue.finish("previous", false);
+    expect(queue.read().items.map(t => t.id)).toEqual(["a", "b", "c"]);
+    queue.acknowledge("b");
+    queue.acknowledge("b");
+    expect(queue.read().items.map(t => t.id)).toEqual(["a", "c"]);
+    expect(queue.read().paused).toBe(true);
+    queue.setPaused(false);
+    queue.finish("previous", true);
+    expect(queue.read().paused).toBe(false);
+    queue.finish("b", true);
+    expect(queue.read().paused).toBe(true);
+  });
   it("首轮建连和等待回执时可以暂停、编辑、调序，但不能改动已提交的任务", () => {
     const queue = messageQueue("account:plan:opening");
     queue.start({ ...turn("start"), opening: { files: [], draft: true, revision: 0 } });

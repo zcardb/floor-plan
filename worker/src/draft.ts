@@ -1,5 +1,5 @@
 import type { Content, DraftItem, MessageContext } from "../../src/features/clover-agent/model/protocol";
-import { fetchCompletion, ProposalError, readReply, type ModelEnv } from "./model";
+import { fetchCompletion, ProposalError, readReply, userFields, type ModelEnv } from "./model";
 
 export type DraftRequest = { catalog: DraftItem[] };
 
@@ -124,11 +124,12 @@ export async function requestDraft(
   signal.throwIfAborted();
   const multiple = /复式|跃层|多层|上下层|(?:[2-9]|[二两三四五六七八九十])\s*(?:层|楼)|multi[- ]?(?:story|storey|level)|two[- ]?(?:floors?|story|storey)/i.test(content.text);
   const text = JSON.stringify({
-    text: content.text, comments: [], ...context, singleFloorOnly: true,
+    ...userFields(content), ...context, singleFloorOnly: true,
     catalog: draft.catalog.map(({ code, name, category, type, w, d, height }) => ({ code, name, category, type, w, d, height })),
   });
-  const input = content.images.length ? [{ type: "text", text },
-    ...content.images.map(url => ({ type: "image_url", image_url: { url } }))] : text;
+  const images = [...content.comments.flatMap(c => c.imageUrls), ...content.images];
+  const input = images.length ? [{ type: "text", text },
+    ...images.map(url => ({ type: "image_url", image_url: { url } }))] : text;
   const body = JSON.stringify({
     model, stream: true, max_tokens: 4096,
     messages: [{ role: "system", content: instructions }, { role: "user", content: input }],

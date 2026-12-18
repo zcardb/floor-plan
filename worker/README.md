@@ -15,6 +15,8 @@ Worker 和一个 SQLite Durable Object 类。每个用户 / 云端项目 / 会�
 
 - 票据有效期 60 秒，按签名、用户、项目、会话和一次性 ID 验证。WebSocket 升级用子协议传票据，不写 URL。连接 15 分钟后需重新换票。
 - 同一会话一次只运行一轮，每分钟最多 10 轮。以客户端 UUID 去重；按 seq 重放，重启中断的回复显式标记失败，不自动重复调用模型。
+- 支持 Steer 的连接发布 `ready.steer=true`。在 `user_message` 携带 `steer.turnId`，有提案时同时指定 `actionId` 与可选校验反馈。Worker 先校验目标、锁、限额与合并容量，然后发 `turn_cancelled(steered)` 或 `action_result(approved=false)`，最后接纳新轮。中断不能撤销已产生的用量；衔接是新推理请求，不是对上游既有 token 流追加输入。
+- 回环联调：`CLOVER_TEST_WRANGLER=1 pnpm exec vitest run worker/__tests__/steer.integration.test.mjs`。使用本地 Wrangler、独立存储与签名模型桩，覆盖双窗口、迟到回复、重放、进程重启和图片上限，不使用线上凭据。
 - 首页户型生成使用带 draft.catalog 的 user_message，生产必须配置 CLOVER_GATEWAY_KEY，走同一个签名模型中继。结构化 JSON 不作为聊天正文，按 draft_ready 和原始目录映射回放。模型产生的候选、用户主动提交的参考图压缩件与文字同属会话数据，不上传原始 PDF。多层需求一次只出一个楼层。
 - 每个会话最多保留最近 200 轮及压缩附图，按 10 轮一页向上加载；最后一次提交后 30 天由 alarm 清空。模型只收到最近 6 轮文字摘要和当前内容，户型快照不另存。删除项目会级联删除 Enter 会话索引，不代表已即时清空远端对象。
 - Worker 不写入项目。支持房间改名与地材、家具改名、改色、尺寸、旋转、移动、按目录新增及单件删除。禁止拆墙、改门窗和移动锁定对象。浏览器预览校验后点击应用，先用 `claim_action` 获取当前提案的独占确认权，再按最新设计复验并提交，由 `confirm_action` 同步结果。

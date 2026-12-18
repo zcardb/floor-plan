@@ -1,8 +1,5 @@
 .clover-assistant-trigger { position: relative; width: var(--ctl-md); height: var(--ctl-md); }
 .clover-assistant-trigger:disabled { opacity: .65; cursor: not-allowed; }
-.clover-composer-bar:has(.clover-assistant-trigger):has(.clover-submit > :nth-child(2)) .clover-select-tool > span {
-  display: none;
-}
 .clover-assistant-trigger:is([data-state="open"], [data-active="true"]) {
   background: hsl(var(--accent));
   color: hsl(var(--primary));

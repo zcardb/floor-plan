@@ -1,4 +1,11 @@
-import type { MessageContext, DraftTurn } from "../../src/features/clover-agent/model/protocol";
+import type { MessageContext, DraftTurn, SteerTarget } from "../../src/features/clover-agent/model/protocol";
+import { uuid } from "./ticket";
+
+export function validSteerTarget(value: SteerTarget) {
+  return uuid(value?.turnId) && (value.actionId === undefined || uuid(value.actionId)) &&
+    (value.feedback === undefined || (value.actionId !== undefined &&
+      typeof value.feedback === "string" && value.feedback.length <= 500));
+}
 
 const valid = (text: unknown, limit: number): text is string =>
   typeof text === "string" && text.trim().length > 0 && text.length <= limit;

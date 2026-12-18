@@ -4,14 +4,14 @@ import { loadPlanDraft } from "@/features/ai-design";
 import { useDraftResult } from "./use-draft-result";
 import { openChat } from "../api/socket";
 import type { ChatSession } from "../api/session";
-import { applyEvent, initialChat, prependHistory, type ChatMessage } from "../model/chat";
+import { applyEvent, initialChat, prependHistory, retryContent, type ChatMessage } from "../model/chat";
 import { IMAGE_MODEL, findChatModel } from "../model/models";
 import { readChatModel, rememberChatModel } from "../model/model-preferences";
 import { commentsReducer, targetExists, type CommentsState } from "../model/comments";
 import type { ConnectionState } from "../model/connection";
 import { designRevision, designSnapshot } from "../model/design";
 import { evaluateProposal, type PreviewMode, type ProposalReview } from "../model/preview";
-import { validContent, type Content, type ServerMessage } from "../model/protocol";
+import { validContent, type Content, type ServerMessage, type SteerTarget } from "../model/protocol";
 import { messageQuery, messageQueue, QUEUE_LIMIT, type QueuedTurn } from "../model/message-queue";
 import type { CloverAgentOptions } from "./use-clover-agent";
 
@@ -124,7 +124,7 @@ export function useConversation(
         }
         if (event.type === "proposal" && event.turnId === localTurn.current) setMode("after");
         if (event.type === "turn_failed" || event.type === "turn_finished" || event.type === "turn_cancelled") {
-          queue.finish(event.turnId, event.type !== "turn_finished");
+          queue.finish(event.turnId, event.type === "turn_failed" || (event.type === "turn_cancelled" && !event.steered));
           if (event.type === "turn_failed" && receipt.current?.id === event.turnId) settle(false);
         }
         // user_message 和 turn_started 分两帧回到浏览器，中间不能派发下一轮。
@@ -149,7 +149,7 @@ export function useConversation(
   const head = waiting.items[0];
   const opening = head?.opening ? head : undefined;
   const busy = !!(chat.active || submitting || resolving || (opening && !startError));
-  const deliver = useCallback(({ id, model, payload, prepareMessage, opening }: QueuedTurn) => {
+  const deliver = useCallback(({ id, model, payload, prepareMessage, opening }: QueuedTurn, steer?: SteerTarget) => {
     const socket = client.current;
     if (!socket || receipt.current) return Promise.resolve(false);
     const controller = new AbortController();
@@ -172,7 +172,7 @@ export function useConversation(
         const comments = payload.comments.map(c => ({ ...c, orphaned: !targetExists(latest, c.target) }));
         const ids = comments.flatMap(c => c.target.kind === "group" ? c.target.ids : [c.target.id]);
         flight.sent = socket.send({
-          ...extras, ...payload, comments, v: 1, type: "user_message", model, clientId: id,
+          ...extras, ...payload, comments, v: 1, type: "user_message", model, clientId: id, steer,
           images: source?.images.length ? source.images : payload.images,
           draft: source ? { catalog: source.catalog } : undefined,
           designRevision: opening?.revision ?? designRevision(latest),
@@ -219,10 +219,30 @@ export function useConversation(
     ...candidate, mode: candidate.after ? mode : null, setMode,
   };
 
+  const activeImage = chat.active && chat.messages.some(m => m.id === chat.active && m.model === IMAGE_MODEL);
+  const steerDisabled = connection !== "online" ? "连接恢复后可引导发送"
+    : opening || submitting || resolving ? "请等待当前消息确认"
+    : replacement ? "请先确认或保留当前户型"
+    : activeImage ? "文生图任务不支持中途引导"
+    : (chat.active || chat.proposal) && !client.current?.supportsSteer ? "当前连接不支持引导，请重新连接"
+    : undefined;
+
+  function steer(id: string) {
+    if (steerDisabled || deciding.current || receipt.current) return;
+    const turn = queue.read().items.find(item => item.id === id);
+    if (!turn || turn.opening || turn.model === IMAGE_MODEL) return;
+    // Target the exact version of the work the user saw. The DO checks it
+    // again after retrieval and on replay, before interrupting anything.
+    const target = chat.proposal ? {
+      turnId: chat.proposal.turnId, actionId: chat.proposal.actionId, feedback: review?.failure?.slice(0, 500),
+    } : chat.active ? { turnId: chat.active } : undefined;
+    void deliver(turn, target);
+  }
+
   async function confirm(id: string, approved: boolean) {
     const proposal = chat.proposal;
     const socket = client.current;
-    if (!socket || proposal?.actionId !== id || deciding.current || busy || connection !== "online" || (approved && !review?.after)) return;
+    if (!socket || proposal?.actionId !== id || deciding.current || receipt.current || busy || connection !== "online" || (approved && !review?.after)) return;
     deciding.current = id;
     try {
       const claimId = await socket.claimAction(id);
@@ -248,7 +268,7 @@ export function useConversation(
 
   function redraft(id: string, text: string) {
     const user = chat.messages.find(m => m.id === id && m.role === "user" && m.draft);
-    if (!user || !text.trim() || text.length > 2000 || busy || opening || chat.proposal || replacement || connection !== "online") return false;
+    if (!user || (!text.trim() && !user.steerFrom) || text.length > 2000 || busy || opening || chat.proposal || replacement || connection !== "online") return false;
     if (receipt.current || queue.read().items.length) {
       notify.fail("请先处理等待队列");
       return false;
@@ -257,10 +277,15 @@ export function useConversation(
       notify.fail("请选择对话模型重新生成户型");
       return false;
     }
+    const payload = retryContent(chat.messages, user, text.trim());
+    if (!payload) {
+      notify.fail("请先加载之前的要求，或缩短补充内容");
+      return false;
+    }
     // A regeneration is a new candidate, never an instruction to overwrite an existing canvas.
     queue.start({
       id: crypto.randomUUID(), model: modelId, prepareMessage: options.prepareMessage,
-      payload: { text: text.trim(), images: user.images ?? [], comments: [] },
+      payload,
       opening: { draft: true, files: [], revision: -1 },
     });
     return true;
@@ -275,7 +300,9 @@ export function useConversation(
     const user = chat.messages.find(m => m.role === "user" && "error-" + m.id === id);
     if (!user) return notify.fail("暂时无法重试");
     if (user.draft) return redraft(user.id, user.text);
-    await submit({ text: user.text, comments: user.comments ?? [], images: user.images ?? [], quotes: user.quotes });
+    const payload = retryContent(chat.messages, user);
+    if (!payload) return notify.fail("请先加载之前的要求再重试");
+    await submit(payload);
   }
 
   const drafting = !!(opening?.opening?.draft || resolving || (chat.active &&
@@ -307,6 +334,7 @@ export function useConversation(
     queue: {
       ...waiting, items: opening ? waiting.items.slice(1) : waiting.items, submitting, awaitingDecision: !!chat.proposal || !!replacement,
       setPaused: queue.setPaused,
+      steer, steerDisabled,
       edit: (id: string, text: string) => id !== receipt.current?.id && queue.edit(id, text),
       move: (id: string, direction: -1 | 1) => queue.move(id, direction, receipt.current?.id),
       remove(id: string) {
@@ -341,7 +369,7 @@ export function useConversation(
         setSubmitting(null);
         return;
       }
-      const turnId = chat.active ?? submitting;
+      const turnId = submitting ?? chat.active;
       if (turnId && !client.current?.send({ v: 1, type: "cancel", turnId })) notify.fail("连接中断，暂时无法停止回复");
     },
     resolve: (commentId: string) => {
