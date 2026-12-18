@@ -89,7 +89,7 @@ import {
 import { blankDesign, designForTemplate, isAiDesign, presetById } from "@/lib/floor-plan/templates";
 import { openingKindLabel } from "@/lib/floor-plan/hard-materials";
 import { AiChatPanel, AiRoomDialog, useAiCatalog, useRoomAi } from "@/features/ai-design";
-import { applyDesignEdits, CloverChatColumn, CommentComposer, targetLabel, useCloverAgent } from "@/features/clover-agent";
+import { applyDesignEdits, CloverChatColumn, CommentComposer, designRevision, targetLabel, useCloverAgent } from "@/features/clover-agent";
 import { library } from "@/lib/floor-plan/catalog";
 import { Library } from "./library";
 import { CostChip, CostPanel } from "@/features/costs";
@@ -679,6 +679,14 @@ export function Workbench(p: Props) {
   const [knowledgeEnabled, setKnowledgeEnabled] = useState(p.initialChat?.knowledgeEnabled ?? true);
   const live = useRef({ library: accountLibrary, defaults: p.defaults });
   live.current = { library: accountLibrary, defaults: p.defaults };
+  const provisional = d.templateId === "draft-empty" || d.templateId === "draft-local";
+  const fitDraft = () => {
+    setSelection(null);
+    setTool("select");
+    setRenderOpen(false);
+    if (view === "3d") lifecycle.close();
+    requestAnimationFrame(() => canvas.current?.fit());
+  };
   const clover = useCloverAgent({
     projectId: p.project.id,
     ownerId: p.ownerId,
@@ -686,7 +694,7 @@ export function Workbench(p: Props) {
     prepareMessage: async (query, design, signal) => {
       if (!knowledgeEnabled || !p.loggedIn || !query.trim() || /^(hi|hello|你好|谢谢)[！!。 ]*$/i.test(query.trim())) return { assistant };
       try {
-        const hits = await retrieveKnowledge(query, { design, ...live.current },
+        const hits = await retrieveKnowledge(query, { design, ...live.current, catalogOnly: provisional },
           AbortSignal.any([signal, AbortSignal.timeout(5000)]));
         return { assistant, knowledge: hits.map(({ title, source, snippet }) => ({ title, source, snippet })) };
       } catch {
@@ -695,6 +703,14 @@ export function Workbench(p: Props) {
       }
     },
     design: d,
+    installDraft: (plan, revision) => {
+      if (!provisional || readOnly || !p.loggedIn) return false;
+      sizeTransaction.flush();
+      if (designRevision(designRef.current) !== revision) return false;
+      sync(plan);
+      fitDraft();
+      return true;
+    },
     applyDesign: (revision, edits) => {
       if (readOnly || !p.loggedIn) return { ok: false, message: "当前方案不可修改。" };
       sizeTransaction.flush();
@@ -702,6 +718,15 @@ export function Workbench(p: Props) {
     },
   });
   const [chatOpen, setChatOpen] = useState(true);
+  const replaceDraft = async () => {
+    const result = clover.replacement;
+    if (!result || readOnly) return;
+    if (!await confirm({ title: "使用生成的户型？", description: "替换会覆盖当前布局，可撤销恢复。", confirmText: "替换布局" })) return;
+    sizeTransaction.flush();
+    commit(result.design);
+    fitDraft();
+    result.dismiss();
+  };
   const review = clover.review;
   // 只替换画布的数据源。保存、撤销和导出始终以用户已提交的方案为准。
   const reviewing = !!(review?.mode && review.after && !readOnly && !customOpen && !roomAi.room && !reportOpen);
@@ -880,7 +905,7 @@ export function Workbench(p: Props) {
   ];
   const resetDesign = async () => {
     if (readOnly) return;
-    if (d.templateId === "quick-plan") {
+    if (d.templateId === "quick-plan" || provisional) {
       notify.fail("本地起稿没有初始模板，请用撤销逐步恢复");
       return;
     }
@@ -1107,6 +1132,7 @@ export function Workbench(p: Props) {
             key={clover.draftKey}
             renderProjectMenu={projectMenu}
             agent={chatAgent}
+            onReplaceDraft={() => void replaceDraft()}
             composerTools={<AssistantMenu value={assistant} enabled={knowledgeEnabled} loggedIn={p.loggedIn}
               onChange={setAssistant} onEnabledChange={setKnowledgeEnabled} />}
             discussion={discussion}
@@ -1123,6 +1149,11 @@ export function Workbench(p: Props) {
         </Suspense>
       )}
       <main className="stage" ref={stage}>
+        {provisional && !renderOpen && <div className="draft-stage" role="status">
+          {clover.drafting && clover.busy && <Loader2 size={14} className="animate-spin" />}
+          <span>{d.templateId === "draft-local" ? "本地示意" : "临时画布"}</span>
+          {clover.drafting && <span>{clover.draftStage}</span>}
+        </div>}
         {renderOpen ? <Suspense fallback={<div className="scene-loading">正在准备效果图…</div>}>
           <RenderStudio design={visibleDesign} ownerId={p.ownerId}
             request={renderRequest}

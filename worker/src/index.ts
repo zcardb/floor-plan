@@ -6,6 +6,7 @@ import type { DesignEdit } from "../../src/features/clover-agent/model/design-ed
 import { findChatModel, IMAGE_MODEL } from "../../src/features/clover-agent/model/models";
 import { renderImage } from "./image";
 import { messageContext, isDraft } from "./context";
+import { requestDraft, validDraft, type DraftRequest } from "./draft";
 import type { MessageContext } from "../../src/features/clover-agent/model/protocol";
 
 type Bindings = ModelEnv;
@@ -251,7 +252,8 @@ export class CloverSession extends DurableObject<Bindings> {
       return;
     }
     if (msg.type !== "user_message" || !uuid(msg.clientId)) return ws.close(1008, "invalid message");
-    const { clientId: turnId, snapshot, designRevision, text, comments, images } = msg;
+    const { clientId: turnId, designRevision, text, comments, images, draft } = msg;
+    const snapshot = msg.snapshot ?? (draft ? { unit: "mm", rooms: [], furniture: [] } : undefined);
     if (this.sql.exec("SELECT 1 FROM turns WHERE id=?", turnId).toArray().length) return;
     if (this.sql.exec("SELECT 1 FROM action_claims LIMIT 1").toArray().length) {
       ws.send(JSON.stringify({ v: 1, type: "rejected", seq: 0, turnId, message: "正在确认上一个提案，请稍后重试。" }));
@@ -261,20 +263,22 @@ export class CloverSession extends DurableObject<Bindings> {
     const model = findChatModel(msg.model ?? this.env.ENTER_AI_MODEL);
     const invalidImagePrompt = model?.id === IMAGE_MODEL &&
       (typeof text !== "string" || !text.trim() || text.length > 2000 || images?.length || comments?.length || msg.quotes?.length);
+    const invalidDraft = draft !== undefined &&
+      (!validDraft(draft) || model?.id === IMAGE_MODEL || comments?.length || msg.quotes?.length);
     const recent = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM turns WHERE started>?", Date.now() - 60_000).one().n;
     const context = messageContext(msg);
-    if (!context || this.task || recent >= 10 || !model || invalidImagePrompt || !validContent(content) || !validSnapshot(snapshot) ||
+    if (!context || this.task || recent >= 10 || !model || invalidImagePrompt || invalidDraft || !validContent(content) || !validSnapshot(snapshot) ||
         !Number.isSafeInteger(designRevision) || new TextEncoder().encode(raw).length > 1_800_000) {
       const message = this.task ? "另一个窗口正在生成回复，请稍后重试。" : recent >= 10 ? "发送频繁，请稍后重试。" : "内容不符合要求，请减少图片或评论。";
       // A rejected submission is not a turn. Don't retain it or broadcast it to other tabs.
       ws.send(JSON.stringify({ v: 1, type: "rejected", seq: 0, turnId, message }));
       return;
     }
-    await this.start(state.sessionId, turnId, content, snapshot, designRevision, model, context);
+    await this.start(state.sessionId, turnId, content, snapshot, designRevision, model, context, draft);
   }
 
   private async start(sessionId: string, turnId: string, content: Content, snapshot: Snapshot, designRevision: number,
-    model: { id: string; name: string }, context: MessageContext) {
+    model: { id: string; name: string }, context: MessageContext, draft?: DraftRequest) {
     const history: History = [];
     for (const row of this.sql.exec<{ prompt: string; reply: string }>(
       "SELECT prompt, reply FROM turns WHERE reply <> '' ORDER BY started DESC LIMIT 6",
@@ -287,15 +291,16 @@ export class CloverSession extends DurableObject<Bindings> {
     this.sql.exec("INSERT INTO turns (id, started, prompt) VALUES (?, ?, ?)", turnId, started, userText(content));
     this.sql.exec("DELETE FROM events WHERE turn IN (SELECT id FROM turns ORDER BY rowid DESC LIMIT -1 OFFSET 200)");
     this.sql.exec("DELETE FROM turns WHERE rowid <= (SELECT rowid FROM turns ORDER BY rowid DESC LIMIT 1 OFFSET 200)");
-    this.publish(turnId, { type: "user_message", turnId, model: model.id, ...content });
+    this.publish(turnId, { type: "user_message", turnId, model: model.id, ...content, ...(draft ? { draft: true } : {}) });
     this.publish(turnId, { type: "turn_started", turnId });
-    const callId = crypto.randomUUID();
+    let callId = crypto.randomUUID();
     const image = model.id === IMAGE_MODEL;
-    this.publish(turnId, { type: "tool_started", turnId, callId, name: image ? "render_image" : "read_design",
-      title: image ? "生成设计图" : "读取当前方案" });
+    this.publish(turnId, { type: "tool_started", turnId, callId,
+      name: draft ? "draft_layout" : image ? "render_image" : "read_design",
+      title: draft ? (content.images.length ? "分析参考图与空间分区" : "设计空间分区") : image ? "生成设计图" : "读取当前方案" });
     const summary = (snapshot.truncated ? "部分方案：" : "") + snapshot.rooms.length + " 个房间，" +
       snapshot.furniture.length + " 件家具" + (context.assistant ? " · " + context.assistant.name : "");
-    if (!image) this.publish(turnId, { type: "tool_finished", turnId, callId, status: "succeeded", summary });
+    if (!image && !draft) this.publish(turnId, { type: "tool_finished", turnId, callId, status: "succeeded", summary });
     if (!image && context.knowledge?.length) {
       const ref = crypto.randomUUID();
       this.publish(turnId, { type: "tool_started", turnId, callId: ref, name: "knowledge",
@@ -322,13 +327,31 @@ export class CloverSession extends DurableObject<Bindings> {
         this.publish(turnId, { type: "turn_finished", turnId });
         return;
       }
-      const edits = await requestModel(this.env, sessionId, history, content, snapshot, signal, delta => {
+      const emit = (delta: string) => {
         signal.throwIfAborted();
         pending += delta;
         reply += delta;
         if (reply.length > 32000) throw new Error("oversized response");
         if (Date.now() - last >= 65) flush();
-      }, model.id, context);
+      };
+      if (draft) {
+        const { result, items } = await requestDraft(this.env, sessionId, model.id, content, draft, context, signal, emit, () => {
+          flush();
+          this.publish(turnId, { type: "tool_finished", turnId, callId, status: "succeeded",
+            summary: "已生成分区构想" + (context.assistant ? " · " + context.assistant.name : "") });
+          callId = crypto.randomUUID();
+          this.publish(turnId, { type: "tool_started", turnId, callId, name: "draft_plan", title: "编排墙体、门窗和家具" });
+        });
+        signal.throwIfAborted();
+        const catalogIds = Object.fromEntries(draft.catalog.map(entry => [entry.code, entry.catalogId]));
+        this.sql.exec("UPDATE turns SET reply=? WHERE id=?", reply, turnId);
+        this.publish(turnId, { type: "tool_finished", turnId, callId, status: "succeeded",
+          summary: `${result.rooms.length} 个空间、${result.openings.length} 处门窗、${items} 件家具 · ${model.name}` });
+        this.publish(turnId, { type: "draft_ready", turnId, designRevision, result, catalogIds });
+        this.publish(turnId, { type: "turn_finished", turnId });
+        return;
+      }
+      const edits = await requestModel(this.env, sessionId, history, content, snapshot, signal, emit, model.id, context);
       signal.throwIfAborted();
       flush();
       const actionId = edits ? crypto.randomUUID() : null;
@@ -342,6 +365,9 @@ export class CloverSession extends DurableObject<Bindings> {
         summary: summary + "\n" + model.name + " · 本轮用时 " + ((Date.now() - started) / 1000).toFixed(1) + " 秒" });
       this.publish(turnId, { type: "turn_finished", turnId });
     } catch (err) {
+      if (draft && !abort.signal.aborted) this.publish(turnId, {
+        type: "tool_finished", turnId, callId, status: "failed", summary: "未取得完整户型草稿",
+      });
       if (abort.signal.aborted) {
         this.sql.exec("UPDATE turns SET reply='' WHERE id=?", turnId);
         this.publish(turnId, { type: "turn_cancelled", turnId });

@@ -2,24 +2,25 @@
   min-width: 0;
   font-size: var(--fs-control);
 }
-.clover-queue header, .clover-queue li {
+.clover-queue header, .clover-queue li, .queue-editor > div {
   display: flex;
   align-items: center;
   gap: 6px;
   min-height: var(--ctl-sm);
   padding-left: 4px;
 }
-.clover-queue header {
+.clover-queue header, .queue-editor > div {
   color: hsl(var(--muted-foreground));
   font-size: var(--fs-meta);
 }
 .clover-queue ol {
-  max-height: min(13dvh, 3 * var(--ctl-sm));
+  max-height: min(17dvh, 4 * var(--ctl-sm));
   overflow-y: auto;
   scrollbar-width: thin;
   overscroll-behavior: contain;
 }
-.clover-queue span {
+.clover-queue ol:has(.queue-editor) { max-height: max(108px, 17dvh); }
+.clover-queue header > span[role="status"], .queue-summary, .queue-editor > div > span:first-child {
   flex: 1;
   min-width: 0;
   white-space: nowrap;
@@ -28,4 +29,23 @@
 }
 .clover-queue li > svg { margin-right: 7px; color: hsl(var(--muted-foreground)); }
 .clover-queue li:hover { background: hsl(var(--secondary) / .6); border-radius: var(--ctl-radius-in); }
+.queue-resume, .queue-tools { display: flex; flex: none; align-items: center; }
+.queue-resume {
+  gap: 4px;
+  padding: 0 5px;
+  color: hsl(var(--primary));
+  height: var(--ctl-sm);
+  border-radius: var(--ctl-radius-in);
+}
+.queue-resume:hover:not(:disabled) { background: hsl(var(--accent)); }
+.queue-editor { flex: 1; min-width: 0; padding: 3px; }
+.queue-editor textarea {
+  height: 3.4em;
+  min-height: 0;
+  resize: none;
+  line-height: 1.4;
+  padding: 3px 6px;
+  border-radius: var(--ctl-radius-in);
+}
+.queue-editor [role="alert"] { color: hsl(var(--destructive)); }
 .clover-composer .clover-input-area { display: contents; }

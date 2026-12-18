@@ -134,9 +134,7 @@
 .creation-thumb .plan-thumbnail { height: 100%; width: 100%; }
 .creation-status { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; overflow-wrap: anywhere; margin-top: var(--sp-row); color: hsl(var(--muted-foreground)); }
 .creation-status > span { flex: 1 1 150px; }
-.creation-status small { display: block; margin-top: 4px; font-size: var(--fs-meta); }
 .creation-status > button { flex: none; }
-.creation-repeat { margin-top: 4px; color: hsl(var(--muted-foreground)); }
 .creation-problem { color: hsl(var(--destructive)); font-size: var(--fs-control); }
 .creation-workspace {
   min-height: 0;
@@ -148,8 +146,6 @@
 .creation-chat { display: flex; min-height: 0; flex-direction: column; border-right: 1px solid hsl(var(--border)); padding: var(--sp-x); }
 .creation-history { overflow-y: auto; min-height: 0; flex: 1; margin-bottom: var(--sp-x); scrollbar-width: thin; }
 .creation-history article { display: flex; align-items: flex-start; gap: 8px; white-space: pre-wrap; line-height: 1.75; overflow-wrap: anywhere; }
-.creation-history article > svg { margin-top: 4px; flex: none; }
-.creation-history small { display: block; margin-top: 3px; font-size: var(--fs-meta); color: hsl(var(--muted-foreground)); }
 .creation-history article + article { margin-top: var(--sp-x); }
 .creation-history [data-role="user"] {
   max-width: 88%;
@@ -160,10 +156,8 @@
   background: hsl(var(--secondary));
 }
 .creation-preview { display: flex; flex-direction: column; min-height: 0; overflow: auto; padding: var(--sp-x); gap: var(--sp-row); background: hsl(var(--canvas)); }
-.creation-version, .creation-version > div, .creation-accept { display: flex; align-items: center; gap: 6px; }
-.creation-version, .creation-accept { justify-content: space-between; flex-wrap: wrap; }
-.creation-version > input { flex: 1; min-width: 90px; max-width: 330px; font-size: max(var(--fs-input),var(--fs-title)); font-weight: 600; }
-.creation-version > div { margin-left: auto; font-size: var(--fs-meta); color: hsl(var(--muted-foreground)); }
+.creation-name, .creation-accept { display: flex; align-items: center; gap: 6px; justify-content: space-between; flex-wrap: wrap; }
+.creation-name > input { flex: 1; min-width: 90px; max-width: 330px; font-size: max(var(--fs-input),var(--fs-title)); font-weight: 600; }
 .creation-paper { display: grid; min-height: 210px; flex: 1; position: relative; }
 .creation-paper > svg { position: absolute; inset: 0; width: 100%; height: 100%; }
 .creation-accept { font-size: var(--fs-control); color: hsl(var(--muted-foreground)); }

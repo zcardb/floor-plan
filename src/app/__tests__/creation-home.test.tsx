@@ -13,7 +13,7 @@ vi.mock("@/components/ui/confirm-dialog", () => ({ useConfirm: () => vi.fn() }))
 
 const file = (name: string, size = 1) => ({ name, size } as File);
 const render = (owner?: string) => renderToStaticMarkup(
-  <CreationHome owner={owner} login={vi.fn()} guest={vi.fn()} manage={vi.fn()} openProject={vi.fn()} generate={vi.fn()} create={vi.fn()} />,
+  <CreationHome owner={owner} login={vi.fn()} guest={vi.fn()} manage={vi.fn()} openProject={vi.fn()} start={vi.fn()} create={vi.fn()} />,
 );
 
 describe("对话创建首页", () => {
@@ -63,24 +63,29 @@ describe("对话创建首页", () => {
     expect(isPlan(file("参考.pdf"))).toBe(false);
   });
 
-  it("可直接描述或仅附 PDF 提交，生成中有停止入口", () => {
+  it("可直接描述或仅附 PDF 提交，进入工作台前不重复提交、不出现模型等待界面", () => {
     const props = {
       text: "", setText: vi.fn(), files: [], add: vi.fn(), remove: vi.fn(),
-      busy: false, disabled: false, hasDraft: false, send: vi.fn(), stop: vi.fn(), action: "生成户型",
+      busy: false, hasDraft: false, send: vi.fn(), action: "生成户型",
     };
     expect(renderToStaticMarkup(<CreationComposer {...props} />)).not.toContain('role="combobox"');
     const html = renderToStaticMarkup(<CreationComposer {...props} files={[file("户型.pdf")]} />);
     expect(html).toContain("PDF 仅读取前 3 页");
     expect(html).not.toMatch(/<button(?=[^>]*生成户型)[^>]*\sdisabled=/);
-    expect(renderToStaticMarkup(<CreationComposer {...props} busy />)).toContain('aria-label="停止生成"');
+    const pending = renderToStaticMarkup(<CreationComposer {...props} text="三室一厅" busy />);
+    expect(pending).toMatch(/<button(?=[^>]*生成户型)[^>]*\sdisabled=/);
+    expect(pending).not.toMatch(/停止生成|重新生成|正在生成|改用本地起稿/);
+    const followup = renderToStaticMarkup(<CreationComposer {...props} action="发送调整要求" hasDraft />);
+    expect(followup).not.toContain('aria-label="添加附件"');
+    expect(followup).toContain('aria-label="发送调整要求"');
   });
 
-  it("预览使用真实方案，标注当前版本、待核对事项与下一步", () => {
+  it("本地图纸预览使用真实方案，保留核对事项，不显示 AI 版本控件", () => {
     const draft = { name: "两口之家", summary: "", design: blankDesign(), notes: ["请核对层高"] };
-    const html = renderToStaticMarkup(<CreationPreview draft={draft} position={1} count={2}
-      busy={false} saving={false} loggedIn switchVersion={vi.fn()} rename={vi.fn()} create={vi.fn()} />);
+    const html = renderToStaticMarkup(<CreationPreview draft={draft} saving={false} loggedIn rename={vi.fn()} create={vi.fn()} />);
     expect(html).toContain("两口之家 平面图");
-    expect(html).toContain("版本 2 / 2");
+    expect(html).toContain("本地图纸预览");
+    expect(html).not.toContain("版本");
     expect(html).toContain("请核对层高");
     expect(html).toContain("创建项目");
   });

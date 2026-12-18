@@ -2,10 +2,11 @@ import { lazy, memo, Suspense, useCallback, useLayoutEffect, useRef, useState } 
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ArrowDown, ArrowUpLeft, Armchair, Camera, Check, ChevronRight, CircleAlert, Copy, Loader2, MapPin,
-  PackageOpen, PencilRuler, RotateCcw, Route, X,
+  PackageOpen, Pencil, PencilRuler, RotateCcw, Route, X,
 } from "lucide-react";
 import { AiIcon } from "@/components/ai-icon/ai-icon";
 import { ErrorBoundary } from "@/components/error-boundary/error-boundary";
+import { Textarea } from "@/components/ui/textarea";
 import { useCostDesign } from "@/contexts/account-costs/cost-defaults-context";
 import { costBreakdown } from "@/lib/floor-plan/cost-breakdown";
 import { layoutIssues } from "@/lib/floor-plan/layout-rules";
@@ -14,9 +15,11 @@ import type { Design } from "@/lib/floor-plan/types";
 import { notify } from "@/lib/notify";
 import type { CloverAgent } from "../hooks/use-clover-agent";
 import type { ChatMessage } from "../model/chat";
+import { IMAGE_MODEL } from "../model/models";
 import type { CommentPayload } from "../model/protocol";
 import { ChatButton, Images } from "./chat-controls";
 import { SentQuotes } from "./chat-quotes";
+import "./chat-redraft.css";
 
 const ChatMarkdown = lazy(() => import("./chat-markdown"));
 
@@ -186,7 +189,56 @@ function Proposal({ message, agent }: { message: ChatMessage; agent: CloverAgent
   );
 }
 
-function Message({ message, agent, onLocate, index, ...preview }: Context & { message: ChatMessage; index: number }) {
+type RedraftProps = {
+  agent: CloverAgent;
+  message: ChatMessage;
+  edited?: string;
+  edit: (text?: string) => void;
+};
+
+export function RedraftEditor({ agent, message, edited, edit }: RedraftProps) {
+  if (edited === undefined) return (
+    <button type="button" className="clover-adjust" onClick={event => {
+      const bubble = event.currentTarget.parentElement;
+      edit(message.text);
+      // 滚动回到虚拟列表中的编辑行时不抢焦点，只在主动点击时聚焦。
+      requestAnimationFrame(() => bubble?.querySelector("textarea")?.focus());
+    }}>
+      <Pencil size={13} aria-hidden="true" />调整要求
+    </button>
+  );
+  const { queue } = agent;
+  const problem = edited.length > 2000 ? "调整要求最多 2,000 字" : !edited.trim() ? "请填写调整要求" : "";
+  const blocked = agent.connection !== "online" ? "请等待重新连接"
+    : agent.busy || agent.drafting || queue.submitting ? "请等待当前回复结束"
+    : queue.awaitingDecision || agent.review || agent.replacement ? "请先处理待确认的提案"
+    : queue.items.length ? "请先处理等待队列"
+    : agent.model === IMAGE_MODEL ? "请选择对话模型重新生成户型"
+    : !agent.redraft ? "当前无法重新生成" : "";
+  const submit = () => {
+    if (!problem && !blocked && agent.redraft?.(message.id, edited.trim())) edit();
+  };
+  return (
+    <div className="clover-redraft">
+      <Textarea value={edited} aria-label="调整要求" rows={4} onChange={event => edit(event.target.value)}
+        onKeyDown={event => {
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+          if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); edit(); }
+          if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.repeat) { event.preventDefault(); submit(); }
+        }} />
+      {(problem || blocked) && <p role="status">{problem || blocked}</p>}
+      <div>
+        <span>{edited.length} / 2000</span>
+        <button type="button" className="clover-ghost-button" onClick={() => edit()}>取消</button>
+        <button type="button" className="clover-primary-button" disabled={!!problem || !!blocked} onClick={submit}>
+          <RotateCcw size={13} aria-hidden="true" />重新生成
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function Message({ message, agent, onLocate, index, edit, edited, ...preview }: Context & RedraftProps & { index: number }) {
   const { role, text, status } = message;
   switch (role) {
     case "user":
@@ -195,8 +247,9 @@ function Message({ message, agent, onLocate, index, ...preview }: Context & { me
           <SentQuotes quotes={message.quotes ?? []} />
           {message.comments?.map(c => <SentComment key={c.id} comment={c} agent={agent} onLocate={onLocate} />)}
           <Images images={message.images} />
-          {text && <p>{text}</p>}
-          {text && <CopyMessage text={text} />}
+          {text && edited === undefined && <p>{text}</p>}
+          {text && edited === undefined && <CopyMessage text={text} />}
+          {message.draft === true && <RedraftEditor agent={agent} message={message} edited={edited} edit={edit} />}
         </article>
       );
     case "assistant":
@@ -243,6 +296,7 @@ const Transcript = memo(function Transcript({ agent, onLocate, ...preview }: Con
   const { messages, busy, hasOlder, loadingOlder, loadOlder } = agent;
   const [following, setFollowing] = useState(true);
   const [expanded, setExpanded] = useState(new Map<string, boolean>());
+  const [redrafts, setRedrafts] = useState(new Map<string, string>());
   const previousTop = useRef(0);
   const getItemKey = useCallback((index: number) => messages[index].id, [messages]);
   const list = useVirtualizer({
@@ -300,7 +354,13 @@ const Transcript = memo(function Transcript({ agent, onLocate, ...preview }: Con
                 {message.role === "tool" ? (
                   <ToolMessage message={message} expanded={expanded.get(message.id)}
                     onToggle={open => setExpanded(prev => new Map(prev).set(message.id, open))} />
-                ) : <Message message={message} agent={agent} onLocate={onLocate} index={row.index} {...preview} />}
+                ) : <Message message={message} agent={agent} onLocate={onLocate} index={row.index} {...preview}
+                  edited={redrafts.get(message.id)} edit={text => setRedrafts(previous => {
+                    const next = new Map(previous);
+                    if (text === undefined) next.delete(message.id);
+                    else next.set(message.id, text);
+                    return next;
+                  })} />}
                 {waiting && row.index === messages.length - 1 && (
                   <div className="clover-waiting" role="status">
                     <Loader2 size={14} className="animate-spin" />

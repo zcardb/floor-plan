@@ -7,6 +7,39 @@ const turn = (id: string) => ({
 });
 
 describe("会话队列", () => {
+  it("首轮建连和等待回执时可以暂停、编辑、调序，但不能改动已提交的任务", () => {
+    const queue = messageQueue("account:plan:opening");
+    queue.start({ ...turn("start"), opening: { files: [], draft: true, revision: 0 } });
+    queue.setPaused(true);
+    const images = ["data:image/jpeg;base64,AAAA"];
+    const first = turn("one");
+    queue.enqueue({ ...first, payload: { ...first.payload, images } });
+    queue.enqueue(turn("two"));
+    expect(queue.edit("start", "覆盖")).toBe(false);
+    expect(queue.edit("one", "新版要求")).toBe(true);
+    expect(queue.edit("two", "   ")).toBe(false);
+    queue.move("one", -1);
+    expect(queue.read().items[0].id).toBe("start");
+    queue.move("two", -1);
+    queue.acknowledge("start");
+    queue.finish("start", false);
+    expect(queue.read().items.map(t => t.id)).toEqual(["two", "one"]);
+    expect(queue.read().items[1].payload).toMatchObject({ text: "新版要求", images });
+    expect(queue.read().paused).toBe(true);
+    queue.setPaused(false);
+    queue.move("one", -1, "two");
+    expect(queue.read().items[0].id).toBe("two");
+  });
+
+  it("空队列可以提前暂停，恢复后只剩原来的消息", () => {
+    const queue = messageQueue("account:plan:pause");
+    queue.setPaused(true);
+    expect(queue.read().paused).toBe(true);
+    queue.enqueue(turn("later"));
+    expect(queue.read().paused).toBe(true);
+    queue.setPaused(false);
+    expect(queue.read().items.map(item => item.id)).toEqual(["later"]);
+  });
   it("离开后前一轮失败，重新进入时暂停；手动恢复后不受旧失败回放影响", () => {
     const key = "owner:plan:away";
     const first = messageQueue(key);

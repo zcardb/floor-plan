@@ -251,6 +251,8 @@
 }
 .clover-proposal[data-status="running"] { border-color: hsl(var(--primary) / .4); }
 .clover-proposal strong { font-weight: 600; }
+.clover-draft-proposal { max-height: 36dvh; overflow-y: auto; }
+.clover-draft-proposal > svg { width: 100%; height: clamp(80px, 15dvh, 175px); }
 .clover-change-list button {
   display: flex;
   width: 100%;
@@ -411,7 +413,7 @@
 .clover-reference textarea:focus { background: hsl(var(--card)); border-radius: var(--ctl-radius-in); }
 .clover-thumbs { display: flex; flex-wrap: wrap; gap: 10px; padding: var(--sp-col) 4px 4px; }
 .clover-thumb-wrap { position: relative; display: inline-flex; }
-.clover-thumb img { width: 56px; height: 56px; border-radius: var(--ctl-radius-in); object-fit: cover; border: 1px solid hsl(var(--border)); }
+.clover-thumb img { width: 56px; height: 56px; border-radius: var(--ctl-radius-in); object-fit: contain; border: 1px solid hsl(var(--border)); }
 .clover-thumb-remove {
   position: absolute;
   top: -7px;

@@ -12,6 +12,7 @@ const user = { id: "11111111-1111-4111-8111-111111111111", email: "clover@exampl
 const projectId = "22222222-2222-4222-8222-222222222222";
 const sessionId = "33333333-3333-4333-8333-333333333333";
 const sessions = [{ id: sessionId, title: "设计对话" }];
+const projectSessions = new Map([[projectId, sessions]]);
 const api = "http://127.0.0.1:8791";
 const modelToken = randomBytes(16).toString("hex");
 const config = {
@@ -35,7 +36,8 @@ registerHooks({
 await import("../supabase/functions/clover-agent-session/index.ts");
 
 function sessionRpc({ p_project_id, p_action, p_session_id, p_title, p_page, p_page_size, p_query = "" }) {
-  if (p_project_id !== projectId) return null;
+  if (!projectSessions.has(p_project_id)) projectSessions.set(p_project_id, [{ id: randomUUID(), title: "设计对话" }]);
+  const sessions = projectSessions.get(p_project_id);
   if (p_action === "list") {
     const start = (p_page - 1) * p_page_size;
     const filtered = sessions.filter(item => item.title.toLowerCase().includes(p_query.toLowerCase()));
@@ -50,7 +52,7 @@ function sessionRpc({ p_project_id, p_action, p_session_id, p_title, p_page, p_p
     sessions.unshift(created);
     return created;
   }
-  const session = sessions.find(item => item.id === (p_session_id ?? sessionId));
+  const session = sessions.find(item => item.id === (p_session_id ?? sessions.at(-1).id));
   if (!session) return null;
   if (p_action === "rename") session.title = p_title;
   return session;
@@ -58,7 +60,8 @@ function sessionRpc({ p_project_id, p_action, p_session_id, p_title, p_page, p_p
 
 async function model(req, res, body) {
   if (req.headers.authorization !== `Bearer ${modelToken}`) return res.writeHead(401).end();
-  const { content } = JSON.parse(body).messages.at(-1);
+  const { messages } = JSON.parse(body);
+  const { content } = messages.at(-1);
   const input = JSON.parse(typeof content === "string" ? content : content[0].text);
   const prompt = [input.text, ...input.comments.map(c => c.text)].join("\n");
   if (prompt.includes("报错")) return res.writeHead(500).end();
@@ -81,6 +84,22 @@ async function model(req, res, body) {
       ].join("\n\n");
   res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store" });
   const send = delta => res.write(`data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`);
+  if (messages[0]?.content.includes("CLOVER_PLAN_V1")) {
+    const code = input.catalog.find(item => item.type === "sofa").code;
+    const result = {
+      summary: "南向开间", width: 6000, depth: 5000, walls: [],
+      rooms: [{ id: "r1", name: "客厅", mat: "wood", box: [0, 0, 6000, 5000] }],
+      openings: [{ wall: "left", kind: "door", at: 1200, width: 900, into: "right" },
+        { wall: "bottom", kind: "window", at: 3000, width: 1600 }],
+      furniture: [{ room: "r1", items: [{ code, back: "up", along: 3000, gap: 0 }] }],
+    };
+    for (const content of ["起居区", "靠近南窗。", "入口向客厅留出通道。", "\n<pl", "an>\n", JSON.stringify(result), "\n</plan>"]) {
+      if (res.destroyed) return;
+      send({ content });
+      await delay(350);
+    }
+    return res.end("data: [DONE]\n\n");
+  }
   for (const chunk of reply.match(/.{1,5}/gsu)) {
     if (res.destroyed) return;
     send({ content: chunk });

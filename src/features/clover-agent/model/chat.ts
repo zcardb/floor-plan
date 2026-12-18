@@ -3,6 +3,7 @@ export { CHAT_LIMITS } from "./protocol";
 
 export type ChatMessage = {
   id: string;
+  draft?: boolean;
   model?: string;
   role: "user" | "assistant" | "tool" | "error" | "notice" | "proposal";
   text: string;
@@ -15,7 +16,8 @@ export type ChatMessage = {
 };
 
 type Proposal = Extract<ServerMessage, { type: "proposal" }>;
-export type Chat = { messages: ChatMessage[]; active: string | null; seq: number; proposal?: Proposal };
+export type DraftResult = Extract<ServerMessage, { type: "draft_ready" }>;
+export type Chat = { messages: ChatMessage[]; active: string | null; seq: number; proposal?: Proposal; draft?: DraftResult };
 export const initialChat: Chat = { messages: [], active: null, seq: 0 };
 
 export function prependHistory(chat: Chat, events: ServerMessage[]): Chat {
@@ -35,16 +37,23 @@ export function applyEvent(chat: Chat, event: ServerMessage): Chat {
   };
   switch (event.type) {
     case "user_message":
+      next.draft = undefined;
       if (chat.proposal) {
         update(chat.proposal.actionId, { status: "cancelled" });
         next.proposal = undefined;
       }
       next.messages = [...next.messages, {
-        role: "user", id: event.turnId, model: event.model, text: event.text, comments: event.comments, images: event.images, quotes: event.quotes,
+        role: "user", id: event.turnId, model: event.model, draft: event.draft, text: event.text, comments: event.comments, images: event.images, quotes: event.quotes,
       }];
       break;
     case "turn_started":
       next.active = event.turnId;
+      break;
+    case "draft_ready":
+      if (event.turnId === chat.active) {
+        next.draft = event;
+        add({ id: "plan-" + event.turnId, role: "tool", title: "户型草稿", status: "succeeded", text: "已生成草稿" });
+      }
       break;
     case "generated_image":
       if (chat.active === event.turnId) add({ role: "assistant", id: "image-" + event.seq, text: "", images: [event.url] });

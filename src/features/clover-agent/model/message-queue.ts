@@ -1,11 +1,12 @@
 import type { Design } from "@/lib/floor-plan/types";
-import type { Content, MessageContext } from "./protocol";
+import { validContent, type Content, type MessageContext } from "./protocol";
 
 export const QUEUE_LIMIT = 10;
 export interface QueuedTurn {
   id: string;
   model: string;
   payload: Content;
+  opening?: { draft: boolean; files: File[]; revision: number };
   /** 捕获入队时的小助手与知识开关；户型参数由出队时的工作台提供。 */
   prepareMessage?: (query: string, design: Design, signal: AbortSignal) => Promise<MessageContext>;
 }
@@ -21,18 +22,20 @@ export interface QueueControls extends QueueState {
   submitting: string | null;
   awaitingDecision: boolean;
   setPaused: (paused: boolean) => void;
+  edit: (id: string, text: string) => boolean;
+  move: (id: string, direction: -1 | 1) => void;
   remove: (id: string) => void;
 }
 
-/** 仅保留非空队列。与评论草稿使用相同的账号 / 项目 / 会话键，不落盘、不跨标签页。 */
+/** 非空队列与暂停状态按账号、项目、会话区分，不落盘、不跨标签页。 */
 const waiting = new Map<string, QueueState>();
 
 export function messageQueue(scope: string) {
   let state: QueueState = waiting.get(scope) ?? { items: [], paused: false };
   const listeners = new Set<() => void>();
   const commit = (next: QueueState) => {
-    state = next.items.length ? next : { items: [], paused: false };
-    if (state.items.length) waiting.set(scope, state);
+    state = next.items.length || next.paused ? next : { items: [], paused: false };
+    if (state.items.length || state.paused) waiting.set(scope, state);
     else waiting.delete(scope);
     listeners.forEach(listener => listener());
   };
@@ -42,8 +45,12 @@ export function messageQueue(scope: string) {
       return () => { listeners.delete(listener); };
     },
     read: () => state,
+    start(item: QueuedTurn) {
+      if (state.items.some(t => t.opening)) return;
+      commit({ ...state, items: [item, ...state.items], predecessor: item.id });
+    },
     enqueue(item: QueuedTurn, predecessor?: string) {
-      if (state.items.length >= QUEUE_LIMIT || state.items.some(existing => existing.id === item.id)) return false;
+      if (state.items.filter(t => !t.opening).length >= QUEUE_LIMIT || state.items.some(existing => existing.id === item.id)) return false;
       commit({ ...state, items: [...state.items, item], predecessor: state.predecessor ?? predecessor });
       return true;
     },
@@ -54,11 +61,27 @@ export function messageQueue(scope: string) {
       if (state.predecessor === id) commit({ ...state, predecessor: undefined, paused: failed || state.paused });
     },
     setPaused(paused: boolean) {
-      if (state.items.length && paused !== state.paused) commit({ ...state, paused });
+      if (paused !== state.paused) commit({ ...state, paused });
+    },
+    edit(id: string, text: string) {
+      const item = state.items.find(entry => entry.id === id);
+      if (!item || item.opening) return false;
+      const payload = { ...item.payload, text: text.trim() };
+      if (!validContent(payload)) return false;
+      commit({ ...state, items: state.items.map(entry => entry === item ? { ...entry, payload } : entry) });
+      return true;
+    },
+    move(id: string, direction: -1 | 1, sending?: string) {
+      const items = state.items.slice();
+      const from = items.findIndex(entry => entry.id === id);
+      const to = from + direction;
+      if (![items[from], items[to]].every(entry => entry && !entry.opening && entry.id !== sending)) return;
+      [items[from], items[to]] = [items[to], items[from]];
+      commit({ ...state, items });
     },
     remove(id: string) {
       const item = state.items.find(entry => entry.id === id);
-      if (item) commit({ ...state, items: state.items.filter(entry => entry.id !== id) });
+      if (item) commit({ ...state, paused: state.paused && state.items.length > 1, items: state.items.filter(entry => entry.id !== id) });
       return item;
     },
   };

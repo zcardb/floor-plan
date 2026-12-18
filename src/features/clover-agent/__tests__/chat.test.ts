@@ -3,6 +3,25 @@ import { applyEvent, initialChat, prependHistory } from "../model/chat";
 import { parseServerMessage, validContent } from "../model/protocol";
 
 describe("Clover stream", () => {
+  it("keeps a draft editable, hides raw plan data, and discards stale or duplicate results", () => {
+    const user = parseServerMessage(JSON.stringify({
+      v: 1, seq: 1, type: "user_message", draft: true, turnId: "first", text: "画单间", images: [], comments: [],
+    }))!;
+    const chat = applyEvent(initialChat, user);
+    expect(chat.messages[0].draft).toBe(true);
+    const opened = applyEvent(chat, { v: 1, seq: 2, type: "turn_started", turnId: "first" });
+    const plan = { v: 1, seq: 3, type: "draft_ready", designRevision: 123, turnId: "first",
+      result: { rooms: [{ id: "hidden-id" }] }, catalogIds: { F1: "sofa" } };
+    const parsed = parseServerMessage(JSON.stringify(plan))!;
+    const ready = applyEvent(opened, parsed);
+    expect(ready.draft).toEqual(plan);
+    expect(JSON.stringify(ready.messages)).not.toContain("hidden-id");
+    expect(applyEvent(ready, parsed)).toBe(ready);
+    expect(applyEvent(chat, parsed).draft).toBeUndefined();
+    expect(parseServerMessage(JSON.stringify({ ...plan, result: null }))).toBeNull();
+    if (user.type !== "user_message") throw new Error("Expected user message");
+    expect(applyEvent(ready, { ...user, seq: 4, turnId: "next" }).draft).toBeUndefined();
+  });
   it("prepends older turns without reopening expired proposals or changing the live cursor", () => {
     const chat = prependHistory({ ...initialChat, seq: 55, active: "now" }, [
       { v: 1, type: "turn_started", turnId: "a", seq: 1 },

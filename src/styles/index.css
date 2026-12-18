@@ -4810,6 +4810,18 @@ svg.material-thumb { display: block; }
   font-variant-numeric: tabular-nums;
 }
 .clover-backdrop { display: none; }
+.draft-stage {
+  position:absolute; z-index:5; top:12px; left:50%; transform:translateX(-50%);
+  display:flex; align-items:center; gap:7px; padding:6px 10px; max-width:calc(100% - 156px);
+  background:hsl(var(--card)); color:hsl(var(--muted-foreground)); font-size:var(--fs-control);
+  border:1px solid hsl(var(--border)); border-radius:var(--ctl-radius); box-shadow:var(--shadow-sm);
+  pointer-events:none;
+}
+.draft-stage > svg { flex:none; color:hsl(var(--primary)); }
+.draft-stage > span:first-of-type { white-space:nowrap; }
+@media (max-width: 600px) {
+  .draft-stage { left:10px; transform:none; max-width:calc(100% - 106px); }
+}
 
 /* 画布上的评论图钉 */
 .comment-pin { cursor: pointer; }

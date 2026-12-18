@@ -29,11 +29,15 @@ export type MessageContext = {
   knowledge?: { source: string; title: string; snippet: string }[];
 };
 export type DraftTurn = { role: "user" | "assistant"; text: string };
+export type DraftItem = {
+  code: string; catalogId: string; name: string; type: string; category: string;
+  w: number; d: number; height?: number;
+};
 
 export type ClientMessage =
   | { v: 1; type: "hello"; projectId: string; lastSeq: number }
   | { v: 1; type: "seed_draft"; turns: DraftTurn[] }
-  | ({ v: 1; type: "user_message"; clientId: string; text: string; comments: CommentPayload[]; images?: string[]; quotes?: ReplyQuote[]; designRevision: number; snapshot?: unknown; model?: string } & MessageContext)
+  | ({ v: 1; type: "user_message"; clientId: string; text: string; comments: CommentPayload[]; images?: string[]; quotes?: ReplyQuote[]; designRevision: number; snapshot?: unknown; model?: string; draft?: { catalog: DraftItem[] } } & MessageContext)
   | { v: 1; type: "history"; before: number }
   | { v: 1; type: "claim_action"; actionId: string; claimId: string }
   | { v: 1; type: "confirm_action"; actionId: string; claimId?: string; approved: boolean; message: string }
@@ -45,7 +49,8 @@ export type ToolStatus = "running" | "succeeded" | "failed";
 export type ServerMessage =
   | { v: 1; type: "claim_result"; seq: 0; actionId: string; claimId: string; granted: boolean }
   | { v: 1; type: "rejected"; turnId: string; message: string; seq: 0 }
-  | ({ v: 1; type: "user_message"; turnId: string; seq: number; model?: string } & Content)
+  | ({ v: 1; type: "user_message"; turnId: string; seq: number; model?: string; draft?: boolean } & Content)
+  | { v: 1; type: "draft_ready"; turnId: string; seq: number; designRevision: number; result: unknown; catalogIds?: Record<string, string> }
   | { v: 1; type: "history_end"; seq: 0; before: number }
   | { v: 1; type: "generated_image"; turnId: string; seq: number; url: string }
   | { v: 1; type: "proposal"; turnId: string; actionId: string; designRevision: number; edits: DesignEdit[]; text: string; seq: number }
@@ -117,10 +122,17 @@ export function parseServerMessage(raw: string): ServerMessage | null {
         ? { v: 1, type, seq, turnId: value.turnId, message: value.message } : null;
     case "user_message": {
       const turnId = value.turnId;
+      const draft = value.draft === true;
       const model = isString(value.model) ? value.model : undefined;
       return isString(turnId) && validContent(value)
-        ? { v: 1, type, seq, turnId, model, text: value.text, comments: value.comments, images: value.images, quotes: value.quotes } : null;
+        ? { v: 1, type, seq, turnId, model, text: value.text, comments: value.comments, images: value.images, quotes: value.quotes,
+            ...(draft ? { draft: true } : {}) } : null;
     }
+    case "draft_ready":
+      return isString(value.turnId) && isFiniteNumber(value.designRevision) && isRecord(value.result)
+        ? { v: 1, type, seq, turnId: value.turnId, designRevision: value.designRevision, result: value.result,
+            ...(isRecord(value.catalogIds) && Object.values(value.catalogIds).every(isString)
+              ? { catalogIds: value.catalogIds as Record<string, string> } : {}) } : null;
     case "proposal": {
       const edits = parseDesignEdits(value.edits);
       return edits && isString(value.turnId) && isString(value.actionId) && isString(value.text) && isFiniteNumber(value.designRevision)

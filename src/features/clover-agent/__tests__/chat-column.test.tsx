@@ -45,7 +45,7 @@ const agent = (overrides: Partial<CloverAgent> = {}): CloverAgent => ({
   loadOlder: vi.fn(),
   messages: [],
   busy: false,
-  queue: { items: [], paused: false, awaitingDecision: false, submitting: null, remove: vi.fn(), setPaused: vi.fn() },
+  queue: { items: [], paused: false, awaitingDecision: false, submitting: null, remove: vi.fn(), setPaused: vi.fn(), edit: vi.fn(), move: vi.fn() },
   cancel: vi.fn(),
   retryTurn: vi.fn(),
   confirm: vi.fn(),

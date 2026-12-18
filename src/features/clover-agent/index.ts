@@ -8,8 +8,8 @@ const loadChat = () => import("./components/clover-chat-column");
 export const CloverChatColumn = lazy(() => loadChat().then(m => ({ default: m.CloverChatColumn })));
 export const CommentComposer = lazy(() => loadChat().then(m => ({ default: m.CommentComposer })));
 export const AssistantMenu = lazy(() => import("./components/assistant-menu").then(m => ({ default: m.AssistantMenu })));
-export { transferGuestDraft, useCloverAgent } from "./hooks/use-clover-agent";
-export { applyDesignEdits } from "./model/design";
+export { beginProjectChat, transferGuestDraft, useCloverAgent } from "./hooks/use-clover-agent";
+export { applyDesignEdits, designRevision } from "./model/design";
 export type { CloverAgent, CloverAgentPin, AgentCommentView } from "./hooks/use-clover-agent";
 export {
   targetLabel,

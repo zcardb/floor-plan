@@ -3,12 +3,10 @@ import { projectPage, type ProjectSummary, useProjects } from '@/features/projec
 import type { PageSource } from '@/lib/paging';
 import { useAccountCosts } from '@/contexts/account-costs/use-account-costs';
 import type { HomeRequest } from './creation-home';
-import { isPlan } from './creation-files';
-import { retrieveKnowledge } from '@/features/knowledge';
-import { seedDraft, transferGuestDraft } from '@/features/clover-agent';
+import { beginProjectChat, seedDraft, transferGuestDraft } from '@/features/clover-agent';
 import { AccountCostSaveContext, CostDefaultsContext } from '@/contexts/account-costs/cost-defaults-context';
 import { useStudioRoute } from '../hooks/use-studio-route';
-import { createProject } from '@/lib/floor-plan/templates';
+import { blankDesign, createProject } from '@/lib/floor-plan/templates';
 import type { Project } from '@/lib/floor-plan/types';
 import { isBuiltinId } from '@/lib/floor-plan/template-presets';
 import { EDITOR_PATH, PROJECTS_PATH, cmsPath, stylePath } from '../routes';
@@ -18,21 +16,9 @@ import { AuthDialog } from '@/features/account';
 import { ManagementLoading } from '@/components/cms/management-loading';
 /** 工作台「切换项目」菜单用的云端项目列表：只要名称与时间，不带缩略图。 */
 const menuProjects:PageSource<ProjectSummary>=request=>projectPage(request,{thumbnails:false});
-const Workbench = lazy(() => import('@/features/editor').then(m => ({ default: m.Workbench })));
+const loadWorkbench = () => import('@/features/editor').then(m => ({ default: m.Workbench }));
+const Workbench = lazy(loadWorkbench);
 const CreationHome = lazy(() => import('./creation-home'));
-
-async function generate(request: HomeRequest) {
-  if (request.files.length === 1 && isPlan(request.files[0])) {
-    const { importDraft } = await import('@/features/dxf-import');
-    request.signal.throwIfAborted();
-    return importDraft(request.files[0]);
-  }
-  const { loadPlanDraft } = await import('@/features/ai-design');
-  return (await loadPlanDraft()).generateDraft({
-    ...request,
-    retrieve: request.knowledgeEnabled ? signal => retrieveKnowledge(request.text, undefined, signal) : undefined,
-  });
-}
 const AccountCMS=lazy(()=>import('../account-cms/account-cms').then(m=>({default:m.AccountCMS})));
 // 所有页面级路由共用这一个实例：会话、自动保存和当前项目都挂在 useProjects 上，换地址不能把它卸载。
 const StudioPage=()=>{
@@ -101,9 +87,27 @@ const StudioPage=()=>{
         {view.kind === 'home' ? (
           <CreationHome owner={owner} login={login} guest={() => route.goTo(EDITOR_PATH)}
             manage={() => void manage()} openProject={async row => entered(await projects.open(row))}
-            generate={generate} quick={async text => {
-              const { loadQuickPlan } = await import('@/features/ai-design');
-              return (await loadQuickPlan()).quickPlan(text);
+            start={async ({ text, files, model, assistant, knowledgeEnabled, signal }) => {
+              if (!owner) return false;
+              void loadWorkbench().catch(() => undefined);
+              // Only the local geometry and the project insert precede navigation. The
+              // editor owns the files, socket, inference and all follow-up turns.
+              let design = blankDesign();
+              if (text && !files.length) {
+                try {
+                  const { loadQuickPlan } = await import('@/features/ai-design');
+                  design = (await loadQuickPlan()).quickPlan(text).design;
+                } catch { /* A missing local example must not block model generation. */ }
+              }
+              design.templateId = design.templateId === 'quick-plan' ? 'draft-local' : 'draft-empty';
+              const name = text.replace(/\s+/g, ' ').trim().slice(0, 36) || '图纸设计';
+              if (signal.aborted || !await projects.create(createProject('blank', name, undefined, design), true)) return false;
+              const project = current();
+              if (!project?.cloud || signal.aborted) return false;
+              beginProjectChat(owner, project.id, project.state, { model, files, text, draft: true });
+              setChatSetup({ owner, projectId: project.id, options: { assistant, knowledgeEnabled } });
+              goToActive();
+              return true;
             }}
             create={async (draft, history, options) => {
               if (!owner) return false;
@@ -113,6 +117,9 @@ const StudioPage=()=>{
               if (!current?.cloud) return false;
               setChatSetup({ owner, projectId: current.id, options });
               seedDraft(current.id, history);
+              beginProjectChat(owner, current.id, current.state, {
+                model: options.model, text: options.followup, unsent: options.unsent, draft: false,
+              });
               goToActive();
               return true;
             }} />

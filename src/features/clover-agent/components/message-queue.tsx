@@ -1,36 +1,107 @@
-import { ListOrdered, Loader2, Pause, Play, X } from "lucide-react";
-import { queuedSummary, type QueueControls } from "../model/message-queue";
+import { useState } from "react";
+import { ArrowDown, ArrowUp, Check, ListOrdered, Loader2, Pause, Pencil, Play, X } from "lucide-react";
+import { Textarea } from "@/components/ui/textarea";
+import { notify } from "@/lib/notify";
+import { queuedSummary, type QueueControls, type QueuedTurn } from "../model/message-queue";
+import { IMAGE_MODEL } from "../model/models";
+import { CHAT_LIMITS } from "../model/protocol";
 import { ChatButton } from "./chat-controls";
 import "./message-queue.css";
 
-export function MessageQueue({ queue }: { queue: QueueControls }) {
+type Edit = { id: string; text: string };
+
+function QueueEditor({ item, index, text, change, cancel, save }: {
+  item: QueuedTurn;
+  index: number;
+  text: string;
+  change: (text: string) => void;
+  cancel: () => void;
+  save: () => void;
+}) {
+  const { comments, images, quotes = [] } = item.payload;
+  const count = images.length + comments.reduce((n, c) => n + c.imageUrls.length, 0);
+  const linked = [
+    comments.length && `${comments.length} 条评论`,
+    count && `${count} 张图片`,
+    quotes.length && `${quotes.length} 条引用`,
+  ].filter(Boolean).join(" · ");
+  const max = item.model === IMAGE_MODEL ? 2000 : CHAT_LIMITS.maxTextLength;
+  const problem = text.length > max ? `文字最多 ${max} 字` : !text.trim() && !linked ? "请输入消息" : "";
+  return (
+    <div className="queue-editor">
+      <Textarea aria-label={`排队消息 ${index + 1} 的文字`} rows={2} value={text} autoFocus
+        onChange={event => change(event.target.value)}
+        onKeyDown={event => {
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+          if (event.key === "Escape") { event.stopPropagation(); event.preventDefault(); cancel(); }
+          if (event.key === "Enter" && !event.shiftKey) {
+            event.preventDefault();
+            if (!problem) save();
+          }
+        }} />
+      <div>
+        {problem ? <span role="alert">{problem}</span> : <span>{linked}</span>}
+        <ChatButton label="取消编辑" shortcut="Esc" onClick={cancel}><X size={14} /></ChatButton>
+        <ChatButton label="保存编辑" shortcut="Enter" disabled={!!problem} onClick={save}><Check size={15} /></ChatButton>
+      </div>
+    </div>
+  );
+}
+
+export function MessageQueue({ queue, active = false }: { queue: QueueControls; active?: boolean }) {
+  const [edit, setEdit] = useState<Edit | null>(null);
   const { items, paused, awaitingDecision, submitting } = queue;
-  if (!items.length) return null;
-  const status = paused ? "已暂停" : awaitingDecision ? "等待处理提案" : "排队中";
+  if (!items.length && !active) return null;
+  const editing = !!edit && edit.id !== submitting && items.some(item => item.id === edit.id);
+  const status = paused ? "已暂停" : awaitingDecision ? "等待处理提案" : "";
+  const toggle = paused ? "恢复队列" : "暂停队列";
+
   return (
     <section className="clover-queue" aria-label="发送队列">
       <header>
         <ListOrdered size={15} aria-hidden="true" />
-        <span role="status">{status} · {items.length}</span>
-        <ChatButton label={paused ? "恢复队列" : "暂停队列"} onClick={() => queue.setPaused(!paused)}>
-          {paused ? <Play size={14} /> : <Pause size={14} />}
+        <span role="status">等待队列 · {items.length}{status && ` · ${status}`}</span>
+        <ChatButton label={toggle} hint={editing ? "请先保存或取消编辑" : toggle}
+          disabled={editing} className={paused ? "queue-resume" : "clover-icon-button"} onClick={() => queue.setPaused(!paused)}>
+          {paused ? <><Play size={13} />恢复</> : <Pause size={14} />}
         </ChatButton>
       </header>
-      <ol>
+      {!!items.length && <ol>
         {items.map((item, index) => {
-          const text = queuedSummary(item);
+          const locked = submitting === item.id;
+          const summary = queuedSummary(item);
+          if (!locked && edit?.id === item.id) return <li key={item.id}>
+            <QueueEditor item={item} index={index} text={edit.text} change={text => setEdit({ id: item.id, text })}
+              cancel={() => setEdit(null)} save={() => {
+                if (queue.edit(item.id, edit.text)) setEdit(null);
+                else notify.fail("未能保存这条排队消息，请检查内容或队列状态");
+              }} />
+          </li>;
           return (
             <li key={item.id}>
-              <span title={text}>{text}</span>
-              {submitting === item.id
-                ? <Loader2 size={14} className="animate-spin" aria-label="正在发送" />
-                : <ChatButton label={`移除排队消息 ${index + 1}`} hint="移出队列" onClick={() => queue.remove(item.id)}>
-                    <X size={14} />
-                  </ChatButton>}
+              <span className="queue-summary" title={summary}>{summary}</span>
+              {locked ? <Loader2 size={14} className="animate-spin" aria-label="正在发送" /> : (
+                <div className="queue-tools">
+                  <ChatButton label={`编辑排队消息 ${index + 1}`} hint="编辑文字" disabled={editing}
+                    onClick={() => {
+                      // 编辑期间不自动出队。保存和取消后仍暂停，由用户明确恢复。
+                      queue.setPaused(true);
+                      setEdit({ id: item.id, text: item.payload.text });
+                    }}><Pencil size={13} /></ChatButton>
+                  <ChatButton label={`上移排队消息 ${index + 1}`} hint="上移"
+                    disabled={editing || index === 0 || items[index - 1].id === submitting}
+                    onClick={() => queue.move(item.id, -1)}><ArrowUp size={14} /></ChatButton>
+                  <ChatButton label={`下移排队消息 ${index + 1}`} hint="下移"
+                    disabled={editing || index + 1 === items.length || items[index + 1].id === submitting}
+                    onClick={() => queue.move(item.id, 1)}><ArrowDown size={14} /></ChatButton>
+                  <ChatButton label={`移除排队消息 ${index + 1}`} hint="移出队列" disabled={editing}
+                    onClick={() => queue.remove(item.id)}><X size={14} /></ChatButton>
+                </div>
+              )}
             </li>
           );
         })}
-      </ol>
+      </ol>}
     </section>
   );
 }

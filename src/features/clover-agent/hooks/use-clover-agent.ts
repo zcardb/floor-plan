@@ -5,11 +5,11 @@ import { useConversation } from "./use-conversation";
 import { useSessions, type SessionControls } from "./use-sessions";
 import type { ConnectionState } from "../model/connection";
 import type { ChatMessage } from "../model/chat";
-import type { DesignEdit, DesignResult } from "../model/design";
+import { designRevision, type DesignEdit, type DesignResult } from "../model/design";
 import type { ProposalReview } from "../model/preview";
 import { prepareContent } from "../model/attachments";
 import type { MessageContext, ReplyQuote } from "../model/protocol";
-import type { QueueControls, QueuedTurn } from "../model/message-queue";
+import { messageQueue, type QueueControls, type QueuedTurn } from "../model/message-queue";
 import {
   commentsReducer,
   draftComment,
@@ -44,6 +44,7 @@ export interface CloverAgentOptions {
   projectId: string;
   ownerId?: string;
   applyDesign: (revision: number, edits: DesignEdit[]) => DesignResult;
+  installDraft?: (draft: Design, revision: number) => boolean;
   /** 已登录且不是只读模板时才尝试连接；游客只保留本地草稿，发送时去登录。 */
   connected: boolean;
   design: Design;
@@ -77,10 +78,15 @@ export interface CloverAgent {
   resolve: (id: string) => void;
   messages: ChatMessage[];
   busy: boolean;
+  drafting?: boolean;
+  draftStage?: string;
+  replacement?: { design: Design; dismiss: () => void };
   queue: QueueControls;
   cancel: () => void;
   confirm: (id: string, approved: boolean) => void;
   retryTurn: (id: string) => void;
+  redraft?: (id: string, text: string) => boolean;
+  discardOpening?: () => void;
   composerDraft: ComposerDraft;
   setComposerDraft: (draft: ComposerDraft) => void;
   sendAll: (text?: string, files?: File[], quotes?: ReplyQuote[]) => Promise<boolean>;
@@ -93,6 +99,20 @@ export interface CloverAgent {
  */
 type ComposerDraft = { text: string; files: File[]; quotes?: ReplyQuote[] };
 const drafts = new Map<string, { composer: ComposerDraft; state: CommentsState }>();
+
+/** Only the newly allocated project's default conversation consumes the handoff. */
+export function beginProjectChat(owner: string, projectId: string, design: Design, input: {
+  model: string; text?: string; files?: File[]; draft: boolean; unsent?: string;
+}) {
+  const scope = owner + ":" + projectId;
+  if (input.unsent) drafts.set(scope, { composer: { text: input.unsent, files: [] }, state: initialCommentsState });
+  if (!input.draft && !input.text) return;
+  messageQueue(scope).start({
+    id: crypto.randomUUID(), model: input.model,
+    payload: { text: input.text || "根据参考资料生成可编辑的户型草稿", comments: [], images: [] },
+    opening: { files: input.files ?? [], draft: input.draft, revision: designRevision(design) },
+  });
+}
 
 /** A guest project receives a new id on its first explicit save to the cloud. */
 export function transferGuestDraft(from: string, owner: string, projectId: string) {

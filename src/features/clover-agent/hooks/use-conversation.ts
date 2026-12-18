@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type Dispatch, type SetStateAction } from "react";
 import { notify } from "@/lib/notify";
+import { loadPlanDraft } from "@/features/ai-design";
+import { useDraftResult } from "./use-draft-result";
 import { openChat } from "../api/socket";
 import type { ChatSession } from "../api/session";
-import { applyEvent, initialChat, prependHistory } from "../model/chat";
+import { applyEvent, initialChat, prependHistory, type ChatMessage } from "../model/chat";
 import { IMAGE_MODEL, findChatModel } from "../model/models";
 import { readChatModel, rememberChatModel } from "../model/model-preferences";
 import { commentsReducer, targetExists, type CommentsState } from "../model/comments";
@@ -27,6 +29,9 @@ export function useConversation(
   const [before, setBefore] = useState(0);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [submitting, setSubmitting] = useState<string | null>(null);
+  const [startError, setStartError] = useState("");
+  const [fileNote, setFileNote] = useState("");
+  const initialPrepare = useRef(options.prepareMessage);
   const receipt = useRef<{
     id: string; controller: AbortController; sent: boolean; settle: (accepted: boolean) => void;
   } | null>(null);
@@ -46,6 +51,8 @@ export function useConversation(
     setBefore(0);
     setLoadingOlder(false);
     setSubmitting(null);
+    setStartError("");
+    setFileNote("");
     setConnection("idle");
     setReason("");
   }
@@ -101,6 +108,7 @@ export function useConversation(
       onEvent(event) {
         if (event.type === "rejected") {
           if (receipt.current?.id !== event.turnId) return;
+          if (queue.read().items[0]?.opening) setStartError(event.message);
           queue.setPaused(true);
           settle(false);
           setSubmitting(null);
@@ -116,7 +124,7 @@ export function useConversation(
         }
         if (event.type === "proposal" && event.turnId === localTurn.current) setMode("after");
         if (event.type === "turn_failed" || event.type === "turn_finished" || event.type === "turn_cancelled") {
-          queue.finish(event.turnId, event.type === "turn_failed");
+          queue.finish(event.turnId, event.type !== "turn_finished");
           if (event.type === "turn_failed" && receipt.current?.id === event.turnId) settle(false);
         }
         // user_message 和 turn_started 分两帧回到浏览器，中间不能派发下一轮。
@@ -137,8 +145,11 @@ export function useConversation(
     };
   }, [connected, projectId, setComments, selected, onSession, queue, settle]);
 
-  const busy = !!(chat.active || submitting);
-  const deliver = useCallback(({ id, model, payload, prepareMessage }: QueuedTurn) => {
+  const { resolving, result, replacement } = useDraftResult(chat.draft, options, localTurn.current, queue.setPaused);
+  const head = waiting.items[0];
+  const opening = head?.opening ? head : undefined;
+  const busy = !!(chat.active || submitting || resolving || (opening && !startError));
+  const deliver = useCallback(({ id, model, payload, prepareMessage, opening }: QueuedTurn) => {
     const socket = client.current;
     if (!socket || receipt.current) return Promise.resolve(false);
     const controller = new AbortController();
@@ -148,35 +159,45 @@ export function useConversation(
       const flight = { id, controller, sent: false, settle: resolve };
       receipt.current = flight;
       const send = async () => {
+        const source = opening?.draft
+          ? await (await loadPlanDraft()).prepareDraftInput(opening.files, signal)
+          : undefined;
+        if (signal.aborted) return;
+        if (source?.notes.length) setFileNote(source.notes.join("；"));
+        const prepare = prepareMessage ?? initialPrepare.current;
         const extras = model === IMAGE_MODEL ? undefined
-          : await prepareMessage?.(messageQuery(payload), current.current, signal);
+          : await prepare?.(messageQuery(payload), current.current, signal);
         if (signal.aborted || client.current !== socket || receipt.current !== flight) return;
         const latest = current.current;
         const comments = payload.comments.map(c => ({ ...c, orphaned: !targetExists(latest, c.target) }));
         const ids = comments.flatMap(c => c.target.kind === "group" ? c.target.ids : [c.target.id]);
         flight.sent = socket.send({
           ...extras, ...payload, comments, v: 1, type: "user_message", model, clientId: id,
-          designRevision: designRevision(latest),
-          snapshot: model === IMAGE_MODEL ? { unit: "mm", rooms: [], furniture: [] } : designSnapshot(latest, ids),
+          images: source?.images.length ? source.images : payload.images,
+          draft: source ? { catalog: source.catalog } : undefined,
+          designRevision: opening?.revision ?? designRevision(latest),
+          snapshot: source || model === IMAGE_MODEL ? { unit: "mm", rooms: [], furniture: [] } : designSnapshot(latest, ids),
         }, id);
         if (!flight.sent) throw new Error("disconnected");
         localTurn.current = id;
       };
-      void send().catch(() => {
+      void send().catch(error => {
         if (receipt.current !== flight) return;
         queue.setPaused(true);
         setSubmitting(null);
         settle(false);
-        notify.fail("消息未发出，请检查连接后重试");
+        if (opening) setStartError(error instanceof Error && /[\u4e00-\u9fa5]/.test(error.message)
+          ? error.message : "首条消息未发送，请检查连接后重试");
+        else notify.fail("消息未发出，请检查连接后重试");
       });
     });
   }, [queue, settle]);
 
-  const head = waiting.items[0];
   useEffect(() => {
-    if (!head || waiting.paused || connection !== "online" || busy || chat.proposal || deciding.current) return;
-    if (queue.read().items[0] === head && !queue.read().paused) void deliver(head);
-  }, [head, waiting.paused, connection, busy, chat.proposal, queue, deliver]);
+    if (!head || startError || connection !== "online" || submitting || chat.active || resolving ||
+        chat.proposal || replacement || deciding.current) return;
+    if (queue.read().items[0] === head && (head.opening || !queue.read().paused)) void deliver(head);
+  }, [head, waiting.paused, connection, submitting, chat.active, chat.proposal, resolving, replacement, startError, queue, deliver]);
 
   async function submit(payload: Content) {
     if (!validContent(payload)) {
@@ -184,7 +205,8 @@ export function useConversation(
       return false;
     }
     const turn = { id: crypto.randomUUID(), model: modelId, payload, prepareMessage: options.prepareMessage };
-    if (!busy && !deciding.current && !receipt.current && !chat.proposal && !queue.read().items.length) {
+    if (!busy && !deciding.current && !receipt.current && !chat.proposal && !replacement &&
+        !queue.read().paused && !queue.read().items.length) {
       return deliver(turn);
     }
     if (queue.enqueue(turn, chat.active ?? submitting ?? receipt.current?.id)) return true;
@@ -224,18 +246,69 @@ export function useConversation(
     }
   }
 
+  function redraft(id: string, text: string) {
+    const user = chat.messages.find(m => m.id === id && m.role === "user" && m.draft);
+    if (!user || !text.trim() || text.length > 2000 || busy || opening || chat.proposal || replacement || connection !== "online") return false;
+    if (receipt.current || queue.read().items.length) {
+      notify.fail("请先处理等待队列");
+      return false;
+    }
+    if (modelId === IMAGE_MODEL) {
+      notify.fail("请选择对话模型重新生成户型");
+      return false;
+    }
+    // A regeneration is a new candidate, never an instruction to overwrite an existing canvas.
+    queue.start({
+      id: crypto.randomUUID(), model: modelId, prepareMessage: options.prepareMessage,
+      payload: { text: text.trim(), images: user.images ?? [], comments: [] },
+      opening: { draft: true, files: [], revision: -1 },
+    });
+    return true;
+  }
+
   async function retryTurn(id: string) {
+    if (opening && startError) {
+      setStartError("");
+      return;
+    }
     if (modelId === IMAGE_MODEL) return notify.fail("请选择对话模型重试");
     const user = chat.messages.find(m => m.role === "user" && "error-" + m.id === id);
     if (!user) return notify.fail("暂时无法重试");
+    if (user.draft) return redraft(user.id, user.text);
     await submit({ text: user.text, comments: user.comments ?? [], images: user.images ?? [], quotes: user.quotes });
   }
 
+  const drafting = !!(opening?.opening?.draft || resolving || (chat.active &&
+    chat.messages.some(m => m.id === chat.active && m.draft)));
+  const draftStage = startError ? "起稿未发送" : resolving ? "校验尺寸与布局"
+    : opening ? connection !== "online" ? "正在连接设计对话"
+      : opening.opening?.files.length ? "正在处理参考资料" : "正在准备设计需求"
+    : chat.messages.find(m => m.role === "tool" && m.status === "running")?.title ?? "正在生成户型";
+  let messages = chat.messages;
+  if (opening && !messages.some(m => m.id === opening.id)) {
+    const pending: ChatMessage = { role: "user", id: opening.id, text: opening.payload.text, model: opening.model };
+    messages = [...messages, pending, startError
+      ? { role: "error", id: "error-" + pending.id, text: startError, retryable: true }
+      : { role: "tool", id: "preparing-" + pending.id, status: "running", title: draftStage, text: "" }];
+  }
+  if (result) messages = messages.map(m => {
+    if (m.id !== "plan-" + result.event.turnId) return m;
+    if (result.error) return { ...m, role: "error", id: "error-" + result.event.turnId, retryable: true, text: result.summary };
+    return { ...m, title: replacement ? "新草稿待确认" : "户型已生成", text: [result.summary, fileNote].filter(Boolean).join("\n") };
+  });
+
   return {
     review,
+    drafting, draftStage, replacement, redraft,
+    discardOpening: opening && startError ? () => {
+      queue.remove(opening.id);
+      setStartError("");
+    } : undefined,
     queue: {
-      ...waiting, submitting, awaitingDecision: !!chat.proposal,
+      ...waiting, items: opening ? waiting.items.slice(1) : waiting.items, submitting, awaitingDecision: !!chat.proposal || !!replacement,
       setPaused: queue.setPaused,
+      edit: (id: string, text: string) => id !== receipt.current?.id && queue.edit(id, text),
+      move: (id: string, direction: -1 | 1) => queue.move(id, direction, receipt.current?.id),
       remove(id: string) {
         if (receipt.current?.id === id) return;
         const item = queue.remove(id);
@@ -258,10 +331,11 @@ export function useConversation(
         setLoadingOlder(true);
       }
     },
-    messages: chat.messages, connection, reason, submit, busy, confirm, retryTurn,
+    messages, connection, reason, submit, busy, confirm, retryTurn,
     retry: () => client.current?.retry(),
     cancel: () => {
-      if (receipt.current && !receipt.current.sent) {
+      if ((opening && !receipt.current?.sent) || (receipt.current && !receipt.current.sent)) {
+        if (opening) setStartError("已停止发送，原需求已保留");
         queue.setPaused(true);
         settle(false);
         setSubmitting(null);

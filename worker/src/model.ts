@@ -81,12 +81,21 @@ export async function requestModel(
     model, stream: true, max_tokens: 4096, tools: [tool],
     messages: [{ role: "system", content: system }, ...history, { role: "user", content: input }],
   });
-  const direct = env.ENTER_AI_TOKEN && /^(alibaba|moonshotai|minimax)\//.test(model);
+  return readReply(await fetchCompletion(env, sessionId, signal, model, body), emit);
+}
+
+export async function fetchCompletion(
+  env: ModelEnv, sessionId: string, signal: AbortSignal, model: string, body: string, draft = false,
+) {
+  // 整户生成统一经签名网关，只有显式配置的本地联调服务可直连。
+  const direct = env.ENTER_AI_TOKEN && (draft
+    ? /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//.test(env.ENTER_AI_URL)
+    : /^(alibaba|moonshotai|minimax)\//.test(model));
+  if (!direct && !env.CLOVER_GATEWAY_KEY) throw new Error("missing relay");
   const auth: Record<string, string> = direct
     ? { Authorization: "Bearer " + env.ENTER_AI_TOKEN, "X-Enter-Project-ID": env.ENTER_PROJECT_ID }
     : { Authorization: "Bearer " + env.CLOVER_GATEWAY_KEY, apikey: env.CLOVER_GATEWAY_KEY!,
         ...await relayHeaders(env.CLOVER_TICKET_SECRET, sessionId, body) };
-  if (!direct && !env.CLOVER_GATEWAY_KEY) throw new Error("missing relay");
   const response = await fetch(direct ? env.ENTER_AI_URL : env.CLOVER_RELAY_URL, {
     method: "POST", signal, redirect: "manual",
     headers: {
@@ -95,7 +104,7 @@ export async function requestModel(
     body,
   });
   if (!response.ok) throw new Error("HTTP " + response.status);
-  return readReply(response, emit);
+  return response;
 }
 
 /** Buffer incomplete lines, never forward reasoning, diagnostics or raw tool arguments. */
